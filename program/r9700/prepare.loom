@@ -21,6 +21,100 @@ func.decl import("prepare") @source_scope(%scope: buffer) -> (i32)
 
 func.decl import("prepare", "host_storage") @ple_declare_requests(%bytes: i64, %alignment: i64) -> (i32)
 
+func.decl import("prepare") @storage(%bytes: i64, %alignment: i64) -> (i32)
+
+func.decl import("json") @parse_i64(%source: buffer, %offset: i64, %length: i64) -> (i64)
+
+func.def @option_key_equal(%options: buffer, %offset: offset, %length: offset, %name: buffer) -> (i1) {
+  %name_length = buffer.length %name
+  %same_length = index.cmp eq, %length, %name_length : offset
+  %equal = scf.if %same_length -> (i1) {
+    %origin = index.constant 0 : offset
+    %order = buffer.compare %options[%offset], %name[%origin], %length
+    %c0 = scalar.constant 0 : i32
+    %matches = scalar.cmpi eq, %order, %c0 : i32
+    scf.yield %matches : i1
+  } else {
+    %false = scalar.constant false : i1
+    scf.yield %false : i1
+  }
+  func.return %equal : i1
+}
+
+// The ring identity loom-serve places in the options: loom.shards, loom.shard
+// and, when the deployment asserts it, loom.sampling_decomposable. Absent
+// members describe one whole card.
+func.def @shard_identity(%options: buffer) -> (i64, i64, i64) {
+  %c0_i64 = scalar.constant 0 : i64
+  %c1_i64 = scalar.constant 1 : i64
+  %c2_i64 = scalar.constant 2 : i64
+  %options_bytes = buffer.length %options
+  %origin = index.constant 0 : offset
+  %present = index.cmp ne, %options_bytes, %origin : offset
+  %shards, %shard, %decomposable = scf.if %present -> (i64, i64, i64) {
+    %fields, %type, %field_count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
+    %object_type = scalar.constant 2 : i32
+    %object = scalar.cmpi eq, %type, %object_type : i32
+    %object32 = scalar.extui %object : i1 to i32
+    %object_error = buffer.constant utf8("llm options must be a JSON object") : buffer
+    func.call @require(%object32, %object_error) : (i32, buffer)
+    %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
+    %number = scalar.constant 1 : i64
+    %shards_name = buffer.constant utf8("loom.shards") : buffer
+    %shard_name = buffer.constant utf8("loom.shard") : buffer
+    %decomposable_name = buffer.constant utf8("loom.sampling_decomposable") : buffer
+    %type_error = buffer.constant utf8("loom.shards, loom.shard and loom.sampling_decomposable must be integers") : buffer
+    %bounded_count = scalar.assume %field_count [range(%field_count, 0, 2147483647)] : i64
+    %count = index.cast %bounded_count : i64 to index
+    %records = buffer.view %fields[%origin] : buffer -> view<[%count]x5xi64>
+    %read_shards, %read_shard, %read_decomposable = scf.for %i = [%c0 to %count step %c1](%n = %c1_i64 : i64, %k = %c0_i64 : i64, %d = %c0_i64 : i64) -> (i64, i64, i64) {
+      %key_offset_w = view.load %records[%i, 0] : view<[%count]x5xi64> -> i64
+      %key_length_w = view.load %records[%i, 1] : view<[%count]x5xi64> -> i64
+      %value_offset = view.load %records[%i, 2] : view<[%count]x5xi64> -> i64
+      %value_length = view.load %records[%i, 3] : view<[%count]x5xi64> -> i64
+      %member_type = view.load %records[%i, 4] : view<[%count]x5xi64> -> i64
+      %key_offset_b = scalar.assume %key_offset_w [range(%key_offset_w, 0, 9223372036854775807)] : i64
+      %key_length_b = scalar.assume %key_length_w [range(%key_length_w, 0, 9223372036854775807)] : i64
+      %key_offset = index.cast %key_offset_b : i64 to offset
+      %key_length = index.cast %key_length_b : i64 to offset
+      %is_shards = func.call @option_key_equal(%options, %key_offset, %key_length, %shards_name) : (buffer, offset, offset, buffer) -> (i1)
+      %is_shard = func.call @option_key_equal(%options, %key_offset, %key_length, %shard_name) : (buffer, offset, offset, buffer) -> (i1)
+      %is_decomposable = func.call @option_key_equal(%options, %key_offset, %key_length, %decomposable_name) : (buffer, offset, offset, buffer) -> (i1)
+      %identity = scalar.ori %is_shards, %is_shard : i1
+      %known = scalar.ori %identity, %is_decomposable : i1
+      %value = scf.if %known -> (i64) {
+        %is_number = scalar.cmpi eq, %member_type, %number : i64
+        %is_number32 = scalar.extui %is_number : i1 to i32
+        func.call @require(%is_number32, %type_error) : (i32, buffer)
+        %parsed = func.call @parse_i64(%options, %value_offset, %value_length) : (buffer, i64, i64) -> (i64)
+        scf.yield %parsed : i64
+      } else {
+        scf.yield %c0_i64 : i64
+      }
+      %next_n = scf.select %is_shards, %value, %n : i64
+      %next_k = scf.select %is_shard, %value, %k : i64
+      %next_d = scf.select %is_decomposable, %value, %d : i64
+      scf.yield %next_n, %next_k, %next_d : i64, i64, i64
+    }
+    scf.yield %read_shards, %read_shard, %read_decomposable : i64, i64, i64
+  } else {
+    scf.yield %c1_i64, %c0_i64, %c0_i64 : i64, i64, i64
+  }
+  // Two KV heads bound the split at two cards.
+  %count_low = scalar.cmpi uge, %shards, %c1_i64 : i64
+  %count_high = scalar.cmpi ule, %shards, %c2_i64 : i64
+  %count_ok = scalar.andi %count_low, %count_high : i1
+  %index_ok = scalar.cmpi ult, %shard, %shards : i64
+  %flag_ok = scalar.cmpi ule, %decomposable, %c1_i64 : i64
+  %identity_ok = scalar.andi %count_ok, %index_ok : i1
+  %valid = scalar.andi %identity_ok, %flag_ok : i1
+  %valid32 = scalar.extui %valid : i1 to i32
+  %identity_error = buffer.constant utf8("loom.shards must be 1 or 2, loom.shard below it, and loom.sampling_decomposable 0 or 1") : buffer
+  func.call @require(%valid32, %identity_error) : (i32, buffer)
+  func.return %shards, %shard, %decomposable : i64, i64, i64
+}
+
 // "llm_ple_requests"
 global.rodata.def @ple_root = bytes("6c6c6d5f706c655f7265717565737473")
 
@@ -302,6 +396,29 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
     %kind32 = scalar.constant 1 : i32
     view.store %kind32, %draft_view[2] : i32, view<3xi32>
   }
+  // The ring's three roots must be the first storage declared: loom-serve
+  // adopts its regions at ordinals 0 (published), 1 (peer's) and 2 (ordering
+  // words). One card declares stubs, since a zero extent is rejected.
+  %shards, %shard, %decomposable = func.call @shard_identity(%options) : (buffer) -> (i64, i64, i64)
+  %c1_shards = scalar.constant 1 : i64
+  %sharded = scalar.cmpi ugt, %shards, %c1_shards : i64
+  %stub_bytes = scalar.constant 256 : i64
+  %lane_bytes = scalar.constant 8192 : i64
+  %halves = scalar.constant 2 : i64
+  %one_half = scalar.muli %maximum, %lane_bytes : i64
+  %hidden_region = scalar.muli %one_half, %halves : i64
+  %head_lane = scalar.constant 520 : i64
+  %head_region = scalar.muli %span_capacity, %head_lane : i64
+  %full_region = scalar.addi %hidden_region, %head_region : i64
+  %region_bytes = scf.select %sharded, %full_region, %stub_bytes : i64
+  %region_alignment = scalar.constant 256 : i64
+  %flag_page = scalar.constant 4096 : i64
+  %full_flags = scalar.muli %shards, %flag_page : i64
+  %flag_bytes = scf.select %sharded, %full_flags, %stub_bytes : i64
+  %flag_alignment = scf.select %sharded, %flag_page, %region_alignment : i64
+  %published_root = func.call @storage(%region_bytes, %region_alignment) : (i64, i64) -> (i32)
+  %adopted_root = func.call @storage(%region_bytes, %region_alignment) : (i64, i64) -> (i32)
+  %flag_root = func.call @storage(%flag_bytes, %flag_alignment) : (i64, i64) -> (i32)
   %ple_root = global.load @ple_root : buffer
   %ple_table_at = index.constant 2112 : offset
   %ple_stages = buffer.view %state[%ple_table_at] : buffer -> view<128xi32>
