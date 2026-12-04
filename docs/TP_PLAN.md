@@ -146,9 +146,32 @@ A separate component: `program/vision_prepare.loom` (`text_image_prepare_v1`),
 `package/model.json.lock`). Projected rows replace placeholder-token embeddings
 inside `g_embed` (`program/control.loom:2816-2819`, `program/llm.loom:48680-48760`).
 
-`program/r9700/llm.loom` declares no `per_layer_token_embd` (20.13 GiB of views
-against 33.59 GiB here), so the `chat-r9700` preset is a different function. The
-W7900 work uses the `source` programs and the `chat` preset.
+**Correction to the first version of this plan.** It said the `chat-r9700`
+programs drop the PLE table and are a different function. They do not: they keep
+the table in the checkpoint file on the host and stream the rows each epoch needs.
+A request stage `llm_ple_requests` (declared per packing shape,
+`program/r9700/prepare.loom:305-325`) hashes the epoch's n-grams against a
+524K-slot cache on the card and lists the misses (`g_ple_req`,
+`program/r9700/llm.loom:106827-106837`); control reads exactly those rows from
+`per_layer_token_embd.weight` with `experimental.hal.file` `read_indirect`
+into the residual allocation and joins on it before advance or verify
+(`program/r9700/control.loom:21-29`, `:3061-3105`). The request records live in
+host storage (`import("prepare", "host_storage")`,
+`program/r9700/prepare.loom:22`). That is why the views of
+`program/r9700/llm.loom` total 20.13 GiB against 33.59 GiB here. The r9700
+programs differ in more than PLE — 1,901 changed lines in `llm.loom` (router and
+shared-gate kernels among them, no image features in `g_embed`), a fixed
+124,780,544-B residual allocation (`program/r9700/storage.loom:79`), a 36-B
+metadata record (`:83`), a 32,768 context limit (`program/r9700/prepare.loom:92`)
+and no image component — so their golden set is recorded on themselves, not
+borrowed from the source programs.
+
+**So the split is built on the `chat-r9700` programs.** They fit one W7900, they
+already keep PLE out of VRAM, and they ran: the coordinator measured
+`chat-r9700` on one W7900 (rows 2, context 32,768, 36 GiB model pool, 6 GiB fixed
+state pool) at 220.1 tok/s decode at one stream with MTP, 211.2 / 337.8 / 437.9 at
+2 / 4 / 8 streams, and 6,369 pps prefill. The source `chat` preset did not fit a
+40 GiB model pool. Vision is ported onto the r9700 programs last (step 10).
 
 ---
 
@@ -170,7 +193,8 @@ whole 256-element superblocks.
 | routed experts | all 256 experts, channels [256c, 256c+256) of each: gate/up rows, down columns (1 of 2 superblocks) | — |
 | shared expert | channels [256c, 256c+256), same cuts | **reduce `%y`** after the combine |
 | output head | vocab rows [124160c, 124160c+124160) = chunks [970c, 970c+970) | **candidate exchange** |
-| PLE, `token_embd` | replicated | — |
+| PLE | host-resident table, streamed independently by each card; card cache and request stage replicated | — |
+| `token_embd` | replicated | — |
 | MTP layer, proposal head, draft K/V | replicated | — |
 | vision encoder | replicated | — |
 
@@ -211,10 +235,9 @@ gather for `top_p < 1`; this sampler does not.
   `inkling_weight_slice_rows` (`inkling:program/kernel/weight_slice.loom:45-53`)
   cannot cut the 21 Q6_K `ffn_down_exps` / `ffn_down_shexp`. A 2-byte variant is
   needed.
-- **PLE table** (13.11 GiB) — replicate. Its lookup reads 16 × 128 values a token,
-  so splitting buys memory, not time. Split option, if memory is ever short: 8
-  heads a card, K-split `ple_key`/`ple_value`, one extra reduce of 10,240 values a
-  token in layer 1.
+- **PLE table** (13.11 GiB) — stays on the host, as the r9700 programs already
+  do. Each card runs the same request stage and reads the same rows from the same
+  page-cached file, so no exchange and no VRAM beyond the card's row cache.
 - **MTP** — replicate. Both cards run the same propose on the same carry rows and
   produce the same drafts with no exchange; cost 527 MiB of layer-40 weights,
   72 MiB of proposal head and 2,048 B/token of draft K/V per card. Splitting it
@@ -266,14 +289,16 @@ From the declared views of `program/llm.loom` (proposal head from
 | GDN projections | 0.619 GiB | 0.310 GiB |
 | attention projections, layers 0-39 | 0.144 GiB | 0.072 GiB |
 | `output.weight` | 0.389 GiB | 0.194 GiB |
-| PLE table | 13.113 GiB | 13.113 GiB |
+| PLE table (source programs only; host-resident in r9700) | 13.113 GiB | 0 |
 | MTP layer 40 | 0.515 GiB | 0.515 GiB |
 | proposal head | 0.071 GiB | 0.071 GiB |
 | everything else (embeddings, HC, routers, norms) | 0.507 GiB | 0.507 GiB |
 | **weights** | **33.594 GiB** | **23.900 GiB** |
 | projector (file size) | 0.841 GiB | 0.841 GiB |
 
-With the PLE table split as well: 17.343 GiB per card.
+On the r9700 programs, whose views total 20.13 GiB, the same split gives
+**10.79 GiB per card** (derived: 23.900 − 13.113), plus the fixed 124,780,544-B
+residual allocation that holds the PLE row cache.
 
 | state | one card | per card |
 |---|---|---|
@@ -304,7 +329,7 @@ the previous two-card step where the arithmetic is unchanged.
 | # | step | acceptance |
 |---|---|---|
 | 0 | **Harness.** Port Inkling's `distinct_probe.sh`, `check_out.py` and gate script. Add a golden recorder: greedy token ids for four prompts of distinct lengths chosen to reach t = 1, t ≤ 16, t ≥ 17 and t ≥ 256 epochs (about 30, 300, 1,500 and 5,000 tokens), thinking on and off. | scripts run against one card |
-| 1 | **Single-card W7900 baseline**, `chat` preset, source programs, fixed pool. Record resident memory, the golden set twice serialized, spec on vs off, 4 concurrent vs serial, decode tok/s at 1/4/8 streams, prefill pps. | both golden runs identical; spec on = off; concurrent = serial; numbers stored with their run |
+| 1 | **Single-card W7900 baseline**, `chat-r9700` preset, fixed pool (throughput already measured by the coordinator, above). Record resident memory, the golden set twice serialized, spec on vs off, 4 concurrent vs serial, decode tok/s at 1/4/8 streams, prefill pps. | both golden runs identical; spec on = off; concurrent = serial; numbers stored with their run |
 | 2 | **Shard plumbing, compute replicated.** Parse and check `loom.shards`, `loom.shard`, `loom.sampling_decomposable` in `prepare.loom`; publish them to all four stages; declare the three exchange roots; pass them from `control.loom`; carry shards into `@llm_storage`; add `deploy/gfx1100`. Both cards run the whole model, no reduce. | one shard: golden bit-identical; two shards: both cards' text equals golden; per-card resident ≈ step 1 |
 | 3 | **Exchange proven on a throwaway branch.** Port `peer_sync.loom` (f32 payload, 2048 lanes, digest over this program's records); at all 80 sites each card publishes `0.5 · y` and sums. `0.5·y + 0.5·y = y` exactly, so the output must not move. | golden bit-identical at two shards, serial and 4 concurrent; no digest fault; negative control (drop the peer term) changes the output |
 | 4 | **Attention split** (10 layers): heads and KV head per card, `attn_output` columns, reduce at the 10 attention mixer sites only, residency sliced (rows by `@input`, columns by `weight_slice`), K/V planes 512 B. Existing K=2048 Q4_K kernels serve the half contraction. | golden-identical tokens; spec on = off; geometry reports 512 B a plane position; `harness/kvtest.py` at 32k passes; resident −0.072 GiB |
