@@ -342,3 +342,27 @@ the previous two-card step where the arithmetic is unchanged.
 | 11 | Optional, only on a measured need: PLE split (memory), MTP split (draft time). | as step 4 |
 
 Steps 4-6 edit both `@llm_advance` and `@llm_verify`; each has its own 80 sites.
+
+### Performance phase, after steps 4-7 are correct
+
+The target is two-card absolutes close to a roofline computed the way the package
+card computes it (loom-roofline): decode = read bandwidth / bytes read per token
+(weights, the active 8 of 256 experts, K/V), prefill = peak FLOP/s / FLOPs per
+token, with per-card bytes after the split and the W7900's measured 734.6 GB/s
+read bandwidth (Inkling's `ceiling_memory`, 1 GiB working set).
+
+Derived from the `@llm_advance` views of the r9700 programs, short context, no
+K/V and no PLE rows: one card reads 2,223.5 MB a token (ceiling 330 tok/s per
+single pass); each of two cards reads 1,262.0 MB (ceiling 582 tok/s). The head is
+417 MB of the single-card figure, so the head split matters. MTP multiplies a
+pass by 1 + acceptance × depth; acceptance is measured, never assumed. Each run
+reports decode at 1, 4 and 8 streams and prefill pps as a percentage of its
+roofline, beside the single-card 220.1 tok/s and 6,369 pps.
+
+Levers, in Inkling's order of evidence: push rather than pull (already the
+protocol here), fewest gate round trips per reduce, the reduce push fused into
+the producing kernel (`g_moe_combine*`, the `ssm_out`/`attn_output` GEMV), the
+head split with a top-k exchange, and bf16 payload. Every numeric choice is a
+knob that is the same on gfx11 and gfx12 with no gating; cold-ring
+microbenchmarks use a working set larger than the 96 MiB cache; a sanitiser pass
+precedes timing; answers stay identical to the reference at every step.
