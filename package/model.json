@@ -56,7 +56,8 @@
         "program/r9700/service.loom"
       ],
       "libraries": [
-        "program/r9700/llm.loom"
+        "program/r9700/llm.loom",
+        "program/r9700/peer_sync.loom"
       ]
     }
   },

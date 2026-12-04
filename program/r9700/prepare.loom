@@ -249,6 +249,15 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %logit_slots_key = global.load @logit_slots_key : buffer
   // logits:end
   %shape_view = buffer.view %shapes[%origin] : buffer -> view<[%count]x2xi64>
+  %shards, %shard, %decomposable = func.call @shard_identity(%options) : (buffer) -> (i64, i64, i64)
+  %shards_key = buffer.constant utf8("loom.shards") : buffer
+  %shard_key = buffer.constant utf8("loom.shard") : buffer
+  %ring_rows_key = buffer.constant utf8("llm.ring_rows") : buffer
+  %ring_rows = scf.for %i = [%c0 to %count step %c1](%widest = %c0_i64 : i64) -> (i64) {
+    %shape_tokens = view.load %shape_view[%i, 0] : view<[%count]x2xi64> -> i64
+    %wider = scalar.maxui %shape_tokens, %widest : i64
+    scf.yield %wider : i64
+  }
   %maximum, %span_capacity = scf.for %i = [%c0 to %count step %c1](%previous = %c0_i64 : i64, %previous_spans = %c0_i64 : i64) -> (i64, i64) {
     %tokens = view.load %shape_view[%i, 0] : view<[%count]x2xi64> -> i64
     %spans = view.load %shape_view[%i, 1] : view<[%count]x2xi64> -> i64
@@ -258,6 +267,9 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
     func.call @config_i64(%stage, %pool_key, %pool) : (i32, buffer, i64)
     func.call @config_i64(%stage, %tokens_key, %tokens) : (i32, buffer, i64)
     func.call @config_i64(%stage, %spans_key, %spans) : (i32, buffer, i64)
+    func.call @config_i64(%stage, %shards_key, %shards) : (i32, buffer, i64)
+    func.call @config_i64(%stage, %shard_key, %shard) : (i32, buffer, i64)
+    func.call @config_i64(%stage, %ring_rows_key, %ring_rows) : (i32, buffer, i64)
     // logits:begin
     scf.if %logits_cfg {
       %logit_slots = scalar.minsi %spans, %rows : i64
@@ -329,6 +341,9 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
       func.call @config_i64(%vstage, %spans_key, %spans) : (i32, buffer, i64)
       func.call @config_i64(%vstage, %width_key, %width) : (i32, buffer, i64)
       func.call @config_i64(%vstage, %gated_key, %gated_off) : (i32, buffer, i64)
+      func.call @config_i64(%vstage, %shards_key, %shards) : (i32, buffer, i64)
+      func.call @config_i64(%vstage, %shard_key, %shard) : (i32, buffer, i64)
+      func.call @config_i64(%vstage, %ring_rows_key, %ring_rows) : (i32, buffer, i64)
       func.call @parameter(%vstage, %c0_i32, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
       view.store %vstage, %verify_view[%i] : i32, view<[%count]xi32>
       %wstage = func.call @stage(%warm_root, %tag) : (buffer, i64) -> (i32)
@@ -382,6 +397,9 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
         func.call @config_i64(%gvstage, %spans_key, %spans) : (i32, buffer, i64)
         func.call @config_i64(%gvstage, %width_key, %width) : (i32, buffer, i64)
         func.call @config_i64(%gvstage, %gated_key, %gated_on) : (i32, buffer, i64)
+        func.call @config_i64(%gvstage, %shards_key, %shards) : (i32, buffer, i64)
+        func.call @config_i64(%gvstage, %shard_key, %shard) : (i32, buffer, i64)
+        func.call @config_i64(%gvstage, %ring_rows_key, %ring_rows) : (i32, buffer, i64)
         func.call @parameter(%gvstage, %c0_i32, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
         %gate_shift = scalar.constant 8 : i32
         %gv_high = scalar.shli %gvstage, %gate_shift : i32
@@ -399,7 +417,6 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   // The ring's three roots must be the first storage declared: loom-serve
   // adopts its regions at ordinals 0 (published), 1 (peer's) and 2 (ordering
   // words). One card declares stubs, since a zero extent is rejected.
-  %shards, %shard, %decomposable = func.call @shard_identity(%options) : (buffer) -> (i64, i64, i64)
   %c1_shards = scalar.constant 1 : i64
   %sharded = scalar.cmpi ugt, %shards, %c1_shards : i64
   %stub_bytes = scalar.constant 256 : i64

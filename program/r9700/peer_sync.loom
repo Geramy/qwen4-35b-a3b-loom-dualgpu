@@ -1,0 +1,367 @@
+// Cross-card reduce of a sublayer's 2048-wide output, after
+// inkling-2-mini-dualgpu program/kernel/peer_sync.loom.
+//
+// Storage ordinal 0 is this card's region, which the peer writes into; ordinal
+// 1 is the peer's region, which this card writes into; ordinal 2 is the
+// ordering reservation, one 4096-byte page a shard. loom-serve zeroes the
+// reservation and holds admission until every shard has, so the program primes
+// nothing.
+//
+// A region holds two halves of llm.ring_rows rows of 2048 f32. Reduces alternate
+// between the halves (mixer output, then MoE output, every layer), so a card
+// writing half h at reduce n+2 has passed reduce n+1's gate, which the peer
+// raises only after it finished reading half h at reduce n. The halves are sized
+// by the largest epoch, not this stage's: consecutive steps may run different
+// shapes.
+//
+// Slot words: 0 PUBLISHED; 8..14 the await's timeout record; 16 plan digest,
+// 17 live span count; 18 STICKY fault (1 expiry, 2 digest mismatch, 3 span
+// count mismatch), never cleared; 19 the disagreeing peer, 20 this card's
+// digest, 21 the peer's; 22 THIS STEP's fault, which makes the accumulate write
+// NaN instead of the sum. Both cards must hold the same request in the same row:
+// the reduce pairs rows by position, and a disagreement would sum two requests.
+
+target.decl @device
+
+config.decl @loom.shard : %value: index where [range(%value, 0, 7)]
+
+config.decl @loom.shards : %value: index where [range(%value, 1, 8)]
+
+config.decl @llm.ring_rows : %value: index where [range(%value, 1, 8192)]
+
+config.decl @llm.spans : %value: index where [range(%value, 1, 8192)]
+
+// Four words to one, wrapping mod 2^32 (murmur3 finalizer after each word).
+func.def public inline @llm_peer_mix(%a: i32, %b: i32, %c: i32, %d: i32) -> (i32) {
+  %k1 = scalar.constant -1640531535 : i32
+  %k2 = scalar.constant -2048144789 : i32
+  %k3 = scalar.constant -1028477387 : i32
+  %s13 = scalar.constant 13 : i32
+  %s16 = scalar.constant 16 : i32
+  %h0 = scalar.constant 1737075557 : i32
+  %x1 = scalar.xori %h0, %a : i32
+  %m1 = scalar.muli %x1, %k1 : i32
+  %x2 = scalar.xori %m1, %b : i32
+  %m2 = scalar.muli %x2, %k2 : i32
+  %x3 = scalar.xori %m2, %c : i32
+  %m3 = scalar.muli %x3, %k1 : i32
+  %x4 = scalar.xori %m3, %d : i32
+  %m4 = scalar.muli %x4, %k2 : i32
+  %t1 = scalar.shrui %m4, %s16 : i32
+  %f1 = scalar.xori %m4, %t1 : i32
+  %f2 = scalar.muli %f1, %k3 : i32
+  %t2 = scalar.shrui %f2, %s13 : i32
+  %f3 = scalar.xori %f2, %t2 : i32
+  func.return %f3 : i32
+}
+
+func.def public inline @llm_peer_slot(%flags: buffer, %slot: index, %word: index) -> (offset) {
+  %page = index.constant 4096 : offset
+  %four = index.constant 4 : offset
+  %base = index.scale %slot, %page : index, offset -> offset
+  %at = index.scale %word, %four : index, offset -> offset
+  %origin = index.add %base, %at : offset
+  func.return %origin : offset
+}
+
+func.def public inline @llm_peer_report(%flags: buffer, %shard: index, %word: index, %value: i32) {
+  %origin = func.call @llm_peer_slot(%flags, %shard, %word) : (buffer, index, index) -> (offset)
+  %slot = buffer.view %flags[%origin] : buffer -> view<1xi32>
+  view.atomic.store %value, %slot[0] {ordering = release, scope = system} : i32, view<1xi32>
+  func.return
+}
+
+func.def public inline @llm_peer_note(%flags: buffer, %shard: index, %word: index, %value: i32) {
+  %origin = func.call @llm_peer_slot(%flags, %shard, %word) : (buffer, index, index) -> (offset)
+  %slot = buffer.view %flags[%origin] : buffer -> view<1xi32>
+  view.atomic.store %value, %slot[0] {ordering = relaxed, scope = system} : i32, view<1xi32>
+  func.return
+}
+
+func.def public inline @llm_peer_observe(%flags: buffer, %shard: index, %word: index) -> (i32) {
+  %origin = func.call @llm_peer_slot(%flags, %shard, %word) : (buffer, index, index) -> (offset)
+  %slot = buffer.view %flags[%origin] : buffer -> view<1xi32>
+  %value = view.atomic.load %slot[0] {ordering = acquire, scope = system} : view<1xi32> -> i32
+  func.return %value : i32
+}
+
+// The first fault is the one kept at word 18; word 22 is set every time.
+func.def public inline @llm_peer_fault(%flags: buffer, %shard: index, %code: i32) {
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %w_fault = index.constant 18 : index
+  %w_step = index.constant 22 : index
+  func.call @llm_peer_report(%flags, %shard, %w_step, %one32) : (buffer, index, index, i32)
+  %already = func.call @llm_peer_observe(%flags, %shard, %w_fault) : (buffer, index, index) -> (i32)
+  %first = scalar.cmpi eq, %already, %zero32 : i32
+  scf.if %first {
+    func.call @llm_peer_report(%flags, %shard, %w_fault, %code) : (buffer, index, index, i32)
+  }
+  func.return
+}
+
+// The step's plan as one word: the metadata header (span count, word 1) and,
+// per live span, (first packed token, length, start position, row), each tuple
+// mixed whole so that permuting which row holds which request changes it.
+func.def public inline @llm_peer_plan_digest(%metadata: buffer) -> (i32, i32) {
+  %origin = index.constant 0 : offset
+  %records_at = index.constant 16 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %zero32 = scalar.constant 0 : i32
+  %capacity = config.get @llm.spans : index
+  %header = buffer.view %metadata[%origin] : buffer -> view<4xi32>
+  %count_word = view.load %header[0] : view<4xi32> -> i32
+  %second_word = view.load %header[1] : view<4xi32> -> i32
+  %bounded_count = scalar.assume %count_word [range(%count_word, 0, 2147483646)] : i32
+  %count_value = index.cast %bounded_count : i32 to index
+  %live = index.min %count_value, %capacity : index
+  %records = buffer.view %metadata[%records_at] : buffer -> view<[%capacity]x9xi32>
+  %folded = scf.for %i = [%c0 to %live step %c1](%digest = %zero32 : i32) -> (i32) {
+    %span = index.assume %i [range(%i, 0, 2147483646), lt(%i, %capacity)] : index
+    %length = view.load %records[%span, 0] : view<[%capacity]x9xi32> -> i32
+    %start = view.load %records[%span, 1] : view<[%capacity]x9xi32> -> i32
+    %row = view.load %records[%span, 3] : view<[%capacity]x9xi32> -> i32
+    %first = view.load %records[%span, 4] : view<[%capacity]x9xi32> -> i32
+    %term = func.call @llm_peer_mix(%first, %length, %start, %row) : (i32, i32, i32, i32) -> (i32)
+    %next = scalar.addi %digest, %term : i32
+    scf.yield %next : i32
+  }
+  %head = func.call @llm_peer_mix(%count_word, %second_word, %zero32, %zero32) : (i32, i32, i32, i32) -> (i32)
+  %digest = scalar.addi %folded, %head : i32
+  func.return %digest, %count_word : i32, i32
+}
+
+func.def public inline @llm_peer_agree(%flags: buffer, %shard: index, %shards: index, %mine: i32, %mine_spans: i32) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %true = scalar.constant true : i1
+  %code_digest = scalar.constant 2 : i32
+  %code_count = scalar.constant 3 : i32
+  %w_digest = index.constant 16 : index
+  %w_peer = index.constant 19 : index
+  %w_mine = index.constant 20 : index
+  %w_theirs = index.constant 21 : index
+  scf.for %peer = [%c0 to %shards step %c1] {
+    %is_self = index.cmp eq, %peer, %shard : index
+    %other = scalar.xori %is_self, %true : i1
+    scf.if %other {
+      %origin = func.call @llm_peer_slot(%flags, %peer, %w_digest) : (buffer, index, index) -> (offset)
+      %pair = buffer.view %flags[%origin] : buffer -> view<2xi32>
+      %words = vector.load<volatile> %pair[%c0] {cache_scope = system, cache_temporal = bypass} : view<2xi32> -> vector<2xi32>
+      %theirs = vector.extract %words[0] : vector<2xi32> -> i32
+      %their_spans = vector.extract %words[1] : vector<2xi32> -> i32
+      %spans_same = scalar.cmpi eq, %their_spans, %mine_spans : i32
+      %digest_same = scalar.cmpi eq, %theirs, %mine : i32
+      %agree = scalar.andi %spans_same, %digest_same : i1
+      %disagree = scalar.xori %agree, %true : i1
+      scf.if %disagree {
+        %code = scf.select %spans_same, %code_digest, %code_count : i32
+        %peer32 = index.cast %peer : index to i32
+        func.call @llm_peer_report(%flags, %shard, %w_peer, %peer32) : (buffer, index, index, i32)
+        func.call @llm_peer_report(%flags, %shard, %w_mine, %mine) : (buffer, index, index, i32)
+        func.call @llm_peer_report(%flags, %shard, %w_theirs, %theirs) : (buffer, index, index, i32)
+        func.call @llm_peer_fault(%flags, %shard, %code) : (buffer, index, i32)
+      }
+    }
+  }
+  func.return
+}
+
+// Spins until every other slot's |word| reaches |target| (signed difference, so
+// a wrapped counter still compares). Bounded; expiry records itself in words
+// 8..12 and poisons the step.
+func.def public inline @llm_peer_await(%flags: buffer, %shard: index, %shards: index, %word: index, %target: i32) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %zero32 = scalar.constant 0 : i32
+  %one32 = scalar.constant 1 : i32
+  %true = scalar.constant true : i1
+  %limit = index.constant 16777216 : index
+  %w_timeout = index.constant 8 : index
+  %w_peer = index.constant 9 : index
+  %w_word = index.constant 10 : index
+  %w_seen = index.constant 11 : index
+  %w_want = index.constant 12 : index
+  %w_polls_base = index.constant 13 : index
+  %w_polls = index.add %w_polls_base, %word : index
+  scf.for %peer = [%c0 to %shards step %c1] {
+    %is_self = index.cmp eq, %peer, %shard : index
+    %other = scalar.xori %is_self, %true : i1
+    scf.if %other {
+      %origin = func.call @llm_peer_slot(%flags, %peer, %word) : (buffer, index, index) -> (offset)
+      %slot = buffer.view %flags[%origin] : buffer -> view<1xi32>
+      %final_i, %settled = scf.while(%i = %c0 : index) -> (index, i32) {
+        %under = index.cmp ult, %i, %limit : index
+        %seen = view.atomic.load %slot[0] {ordering = acquire, scope = system} : view<1xi32> -> i32
+        %delta = scalar.subi %seen, %target : i32
+        %behind = scalar.cmpi slt, %delta, %zero32 : i32
+        %more = scalar.andi %under, %behind : i1
+        scf.condition %more, %i, %seen : i1, index, i32
+      } do(%visited: index, %observed: i32) {
+        %next = index.add %visited, %c1 : index
+        scf.yield %next : index
+      }
+      %polls32 = index.cast %final_i : index to i32
+      func.call @llm_peer_note(%flags, %shard, %w_polls, %polls32) : (buffer, index, index, i32)
+      %expired = index.cmp uge, %final_i, %limit : index
+      scf.if %expired {
+        %peer32 = index.cast %peer : index to i32
+        %word32 = index.cast %word : index to i32
+        func.call @llm_peer_report(%flags, %shard, %w_peer, %peer32) : (buffer, index, index, i32)
+        func.call @llm_peer_report(%flags, %shard, %w_word, %word32) : (buffer, index, index, i32)
+        func.call @llm_peer_report(%flags, %shard, %w_seen, %settled) : (buffer, index, index, i32)
+        func.call @llm_peer_report(%flags, %shard, %w_want, %target) : (buffer, index, index, i32)
+        func.call @llm_peer_report(%flags, %shard, %w_timeout, %one32) : (buffer, index, index, i32)
+        %code_expiry = scalar.constant 1 : i32
+        func.call @llm_peer_fault(%flags, %shard, %code_expiry) : (buffer, index, i32)
+      }
+    }
+  }
+  func.return
+}
+
+// One lane. The partial was pushed with posted writes that nothing orders
+// against the flag; a read from the same region cannot pass them, and the
+// release that raises PUBLISHED waits for it.
+kernel.def export("llm_peer_gate") @llm_peer_gate() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%flags: buffer, %digest_word: buffer, %pushed: buffer, %pushed_at: offset) {
+  %one32 = scalar.constant 1 : i32
+  %zero32 = scalar.constant 0 : i32
+  %shard = config.get @loom.shard : index
+  %shards = config.get @loom.shards : index
+  %published_word = index.constant 0 : index
+  %step_word = index.constant 22 : index
+  %digest_slot = index.constant 16 : index
+  %spans_slot = index.constant 17 : index
+  %c0 = index.constant 0 : offset
+  %mine_origin = func.call @llm_peer_slot(%flags, %shard, %published_word) : (buffer, index, index) -> (offset)
+  %mine = buffer.view %flags[%mine_origin] : buffer -> view<1xi32>
+  func.call @llm_peer_note(%flags, %shard, %step_word, %zero32) : (buffer, index, index, i32)
+  %plan = buffer.view %digest_word[%c0] : buffer -> view<2xi32>
+  %digest = view.load %plan[0] : view<2xi32> -> i32
+  %live_spans = view.load %plan[1] : view<2xi32> -> i32
+  func.call @llm_peer_note(%flags, %shard, %digest_slot, %digest) : (buffer, index, index, i32)
+  func.call @llm_peer_note(%flags, %shard, %spans_slot, %live_spans) : (buffer, index, index, i32)
+  %flush_view = buffer.view %pushed[%pushed_at] : buffer -> view<1xi32>
+  %flushed = view.load<volatile> %flush_view[0] {cache_scope = system, cache_temporal = bypass} : view<1xi32> -> i32
+  %previous = view.atomic.rmw<addi> %one32, %mine[0] {ordering = release, scope = system} : i32, view<1xi32> -> i32
+  %target = scalar.addi %previous, %one32 : i32
+  func.call @llm_peer_await(%flags, %shard, %shards, %published_word, %target) : (buffer, index, index, index, i32)
+  func.call @llm_peer_agree(%flags, %shard, %shards, %digest, %live_spans) : (buffer, index, index, i32, i32)
+  kernel.return
+}
+
+// Writes this card's partial rows into the peer's region.
+kernel.def export("llm_peer_copy") @llm_peer_copy(%rows: index) {
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%partial: buffer, %published: buffer, %base: offset) {
+  %c0 = index.constant 0 : index
+  %c32 = index.constant 32 : offset
+  %vectors = index.constant 256 : index
+  %row_bytes = index.constant 8192 : offset
+  %row = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %row_origin = index.scale %row, %row_bytes : index, offset -> offset
+  %byte = index.scale %lane, %c32 : index, offset -> offset
+  %at = index.add %row_origin, %byte : offset
+  %to_at = index.add %at, %base : offset
+  %from = buffer.view %partial[%at] : buffer -> view<8xf32>
+  %to = buffer.view %published[%to_at] : buffer -> view<8xf32>
+  %value = vector.load %from[%c0] : view<8xf32> -> vector<8xf32>
+  vector.store %value, %to[%c0] {cache_scope = system, cache_temporal = writeback} : vector<8xf32>, view<8xf32>
+  kernel.return
+}
+
+// partial = partial + peer, f32. Commutative, so both cards hold the same sum.
+kernel.def export("llm_peer_accumulate") @llm_peer_accumulate(%rows: index) {
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%partial: buffer, %peer: buffer, %flags: buffer, %base: offset) {
+  %c0 = index.constant 0 : index
+  %c32 = index.constant 32 : offset
+  %row_bytes = index.constant 8192 : offset
+  %zero32 = scalar.constant 0 : i32
+  %shard = config.get @loom.shard : index
+  %step_word = index.constant 22 : index
+  %verdict_origin = func.call @llm_peer_slot(%flags, %shard, %step_word) : (buffer, index, index) -> (offset)
+  %verdict_slot = buffer.view %flags[%verdict_origin] : buffer -> view<1xi32>
+  %verdict = view.load %verdict_slot[0] : view<1xi32> -> i32
+  %faulted = scalar.cmpi ne, %verdict, %zero32 : i32
+  %nan_lanes = vector.splati 2143289344 : vector<8xi32>
+  %nan = vector.bitcast %nan_lanes : vector<8xi32> to vector<8xf32>
+  %row = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %row_origin = index.scale %row, %row_bytes : index, offset -> offset
+  %byte = index.scale %lane, %c32 : index, offset -> offset
+  %at = index.add %row_origin, %byte : offset
+  %peer_at = index.add %at, %base : offset
+  %mine_view = buffer.view %partial[%at] : buffer -> view<8xf32>
+  %theirs_view = buffer.view %peer[%peer_at] : buffer -> view<8xf32>
+  %mine = vector.load %mine_view[%c0] : view<8xf32> -> vector<8xf32>
+  %theirs = vector.load<volatile> %theirs_view[%c0] {cache_scope = system, cache_temporal = bypass} : view<8xf32> -> vector<8xf32>
+  %sum = vector.addf %mine, %theirs : vector<8xf32>
+  %value = scf.select %faulted, %nan, %sum : vector<8xf32>
+  vector.store %value, %mine_view[%c0] : vector<8xf32>, view<8xf32>
+  kernel.return
+}
+
+// Folds the step's plan once, into %digest_word, for every gate of the step.
+kernel.def export("llm_peer_digest") @llm_peer_digest() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%metadata: buffer, %digest_word: buffer) {
+  %c0 = index.constant 0 : offset
+  %digest, %live_spans = func.call @llm_peer_plan_digest(%metadata) : (buffer) -> (i32, i32)
+  %plan = buffer.view %digest_word[%c0] : buffer -> view<2xi32>
+  view.store %digest, %plan[0] : i32, view<2xi32>
+  view.store %live_spans, %plan[1] : i32, view<2xi32>
+  kernel.return
+}
+
+command.def public target(@device) @llm_peer_plan() launch(%metadata: buffer, %digest_word: buffer) {
+  kernel.launch @llm_peer_digest(%metadata, %digest_word) : (buffer, buffer)
+  command.return
+}
+
+// One reduce point over the stage's first %rows rows of %partial. %own is
+// storage ordinal 0, %peer ordinal 1, %flags ordinal 2.
+command.def public target(@device) @llm_peer_reduce(%half: index, %rows: index) launch(%partial: buffer, %own: buffer, %peer: buffer, %flags: buffer, %digest_word: buffer) {
+  %ring_rows = config.get @llm.ring_rows : index
+  %row_bytes = index.constant 8192 : offset
+  %half_bytes = index.scale %ring_rows, %row_bytes : index, offset -> offset
+  %base = index.scale %half, %half_bytes : index, offset -> offset
+  kernel.launch @llm_peer_copy[%rows](%partial, %peer, %base) : [index](buffer, buffer, offset)
+  kernel.launch @llm_peer_gate(%flags, %digest_word, %peer, %base) : (buffer, buffer, buffer, offset)
+  kernel.launch @llm_peer_accumulate[%rows](%partial, %own, %flags, %base) : [index](buffer, buffer, buffer, offset)
+  command.return
+}
+
+// Halves a replicated sublayer's output before its reduce, so that the sum of
+// two exact halves reproduces it bit for bit. Used only where both cards still
+// compute the whole sublayer.
+kernel.def export("llm_peer_halve") @llm_peer_halve(%rows: index) {
+  %c1 = index.constant 1 : index
+  %threads = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+} launch(%partial: buffer) {
+  %c0 = index.constant 0 : index
+  %c32 = index.constant 32 : offset
+  %row_bytes = index.constant 8192 : offset
+  %half = vector.splatf 0.5 : vector<8xf32>
+  %row = kernel.workgroup.id<x> : index
+  %lane = kernel.workitem.id<x> : index
+  %row_origin = index.scale %row, %row_bytes : index, offset -> offset
+  %byte = index.scale %lane, %c32 : index, offset -> offset
+  %at = index.add %row_origin, %byte : offset
+  %view = buffer.view %partial[%at] : buffer -> view<8xf32>
+  %value = vector.load %view[%c0] : view<8xf32> -> vector<8xf32>
+  %scaled = vector.mulf %value, %half : vector<8xf32>
+  vector.store %scaled, %view[%c0] : vector<8xf32>, view<8xf32>
+  kernel.return
+}

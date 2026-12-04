@@ -22,7 +22,7 @@ func.decl import("runner", "fence") @ple_fence(%work: i64) -> (ref<@HalFence>)
 
 func.decl import("runner", "join") @ple_join(%ready: ptr<@HalFence>)
 
-func.decl import("storage", "buffer") @ple_request_storage(%ordinal: i32) -> (ref<@HalBuffer>)
+func.decl import("storage", "buffer") @storage_buffer(%ordinal: i32) -> (ref<@HalBuffer>)
 
 func.decl import("parameters", "file") @ple_parameter_file(%source: i32, %key: buffer) -> (ref<@HalFile>, i64, i64)
 
@@ -33,6 +33,22 @@ func.decl import("runner") @execute_5(%stage: i32, %b0: ptr<@HalBuffer>, %b1: pt
 func.decl import("runner") @execute_7(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>, %b3: ptr<@HalBuffer>, %b4: ptr<@HalBuffer>, %b5: ptr<@HalBuffer>, %b6: ptr<@HalBuffer>) -> (i64)
 
 func.decl import("runner") @execute_4(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>, %b3: ptr<@HalBuffer>) -> (i64)
+
+func.decl import("runner") @execute_9(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>, %b3: ptr<@HalBuffer>, %b4: ptr<@HalBuffer>, %b5: ptr<@HalBuffer>, %b6: ptr<@HalBuffer>, %b7: ptr<@HalBuffer>, %b8: ptr<@HalBuffer>) -> (i64)
+
+func.decl import("runner") @execute_10(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>, %b3: ptr<@HalBuffer>, %b4: ptr<@HalBuffer>, %b5: ptr<@HalBuffer>, %b6: ptr<@HalBuffer>, %b7: ptr<@HalBuffer>, %b8: ptr<@HalBuffer>, %b9: ptr<@HalBuffer>) -> (i64)
+
+// The ring's storage ordinals 0 (this card's region), 1 (the peer's) and 2
+// (ordering words), passed to every advance and verify stage at any shard count.
+func.def @ring_buffers() -> (ref<@HalBuffer>, ref<@HalBuffer>, ref<@HalBuffer>) {
+  %own_ordinal = scalar.constant 0 : i32
+  %peer_ordinal = scalar.constant 1 : i32
+  %flags_ordinal = scalar.constant 2 : i32
+  %own = func.call @storage_buffer(%own_ordinal) : (i32) -> (ref<@HalBuffer>)
+  %peer = func.call @storage_buffer(%peer_ordinal) : (i32) -> (ref<@HalBuffer>)
+  %flags = func.call @storage_buffer(%flags_ordinal) : (i32) -> (ref<@HalBuffer>)
+  func.return %own, %peer, %flags : ref<@HalBuffer>, ref<@HalBuffer>, ref<@HalBuffer>
+}
 
 func.decl import("runner") @execute_6(%stage: i32, %b0: ptr<@HalBuffer>, %b1: ptr<@HalBuffer>, %b2: ptr<@HalBuffer>, %b3: ptr<@HalBuffer>, %b4: ptr<@HalBuffer>, %b5: ptr<@HalBuffer>) -> (i64)
 
@@ -2737,7 +2753,14 @@ func.def @plain_epoch(%control_state: buffer, %shape: i32, %proposes: i32, %veri
   %shape_index = index.cast %bounded_shape : i32 to index
   %stages = buffer.view %control_state[%stage_origin] : buffer -> view<128xi32>
   %stage = view.load %stages[%shape_index] : view<128xi32> -> i32
-  %completion = func.call @execute_6(%stage, %residual, %metadata, %origins, %state, %tokens, %outputs) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+  %ring_own_ref, %ring_peer_ref, %ring_flags_ref = func.call @ring_buffers() : () -> (ref<@HalBuffer>, ref<@HalBuffer>, ref<@HalBuffer>)
+  %ring_own = ref.borrow %ring_own_ref : ref<@HalBuffer> -> ptr<@HalBuffer>
+  %ring_peer = ref.borrow %ring_peer_ref : ref<@HalBuffer> -> ptr<@HalBuffer>
+  %ring_flags = ref.borrow %ring_flags_ref : ref<@HalBuffer> -> ptr<@HalBuffer>
+  %completion = func.call @execute_9(%stage, %residual, %metadata, %origins, %state, %tokens, %outputs, %ring_own, %ring_peer, %ring_flags) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+  ref.release %ring_own_ref : ref<@HalBuffer>
+  ref.release %ring_peer_ref : ref<@HalBuffer>
+  ref.release %ring_flags_ref : ref<@HalBuffer>
   %c0 = scalar.constant 0 : i32
   %c0_i64 = scalar.constant 0 : i64
   %c4_i64 = scalar.constant 4 : i64
@@ -3066,7 +3089,7 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
   %ple_table_at = index.constant 2112 : offset
   %ple_stages = buffer.view %control_state[%ple_table_at] : buffer -> view<128xi32>
   %ple_stage = view.load %ple_stages[%eff_index] : view<128xi32> -> i32
-  %ple_requests = func.call @ple_request_storage(%ple_ordinal) : (i32) -> (ref<@HalBuffer>)
+  %ple_requests = func.call @storage_buffer(%ple_ordinal) : (i32) -> (ref<@HalBuffer>)
   %ple_req = ref.borrow %ple_requests : ref<@HalBuffer> -> ptr<@HalBuffer>
   %ple_work = func.call @execute_6(%ple_stage, %metadata, %origins, %state, %tokens, %residual, %ple_req) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
   %ple_produced = func.call @ple_fence(%ple_work) : (i64) -> (ref<@HalFence>)
@@ -3100,10 +3123,14 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
   %ple_ready_ptr = ref.borrow %ple_ready : ref<@HalFence> -> ptr<@HalFence>
   func.call @ple_join(%ple_ready_ptr) : (ptr<@HalFence>)
   ref.release %ple_ready : ref<@HalFence>
+  %ring_own_ref, %ring_peer_ref, %ring_flags_ref = func.call @ring_buffers() : () -> (ref<@HalBuffer>, ref<@HalBuffer>, ref<@HalBuffer>)
+  %ring_own = ref.borrow %ring_own_ref : ref<@HalBuffer> -> ptr<@HalBuffer>
+  %ring_peer = ref.borrow %ring_peer_ref : ref<@HalBuffer> -> ptr<@HalBuffer>
+  %ring_flags = ref.borrow %ring_flags_ref : ref<@HalBuffer> -> ptr<@HalBuffer>
   %target = scf.if %verify -> (i64) {
     %vstage_table = view.load %verify_view[%eff_index] : view<128xi32> -> i32
     %vstage = scf.select %gated, %gated_stage, %vstage_table : i32
-    %completion = func.call @execute_7(%vstage, %residual, %metadata, %origins, %state, %tokens, %committed, %results) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+    %completion = func.call @execute_10(%vstage, %residual, %metadata, %origins, %state, %tokens, %committed, %results, %ring_own, %ring_peer, %ring_flags) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
     %count64 = scalar.extui %span_count : i32 to i64
     %record = scalar.constant 40 : i64
     %length = scalar.muli %count64, %record : i64
@@ -3111,13 +3138,16 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
     scf.yield %completion : i64
   } else {
     %astage = view.load %advance_view[%eff_index] : view<128xi32> -> i32
-    %completion = func.call @execute_6(%astage, %residual, %metadata, %origins, %state, %tokens, %outputs) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
+    %completion = func.call @execute_9(%astage, %residual, %metadata, %origins, %state, %tokens, %outputs, %ring_own, %ring_peer, %ring_flags) : (i32, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>) -> (i64)
     %count64 = scalar.extui %span_count : i32 to i64
     %word = scalar.constant 4 : i64
     %length = scalar.muli %count64, %word : i64
     %feedback = func.call @feedback(%c0, %outputs, %c0_i64, %length) : (i32, ptr<@HalBuffer>, i64, i64) -> (i64)
     scf.yield %completion : i64
   }
+  ref.release %ring_own_ref : ref<@HalBuffer>
+  ref.release %ring_peer_ref : ref<@HalBuffer>
+  ref.release %ring_flags_ref : ref<@HalBuffer>
   %done = scf.if %drafting -> (i64) {
     %accepted = scf.if %verify -> (ptr<@HalBuffer>) {
       scf.yield %committed : ptr<@HalBuffer>
