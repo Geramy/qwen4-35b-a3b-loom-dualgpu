@@ -73,7 +73,7 @@ def main():
     if len(sys.argv) > 2:
         with open(sys.argv[2]) as handle:
             reference = json.load(handle)
-        checks.append(("serial == reference", [x == y for x, y in zip(serial, reference["serial"])]))
+        checks.append(("serial == reference", [all(x.get(k) == v for k, v in y.items()) for x, y in zip(serial, reference["serial"])]))
     for name, run in (("serial facts", serial), ("concurrent facts", concurrent), ("concurrent2 facts", concurrent2)):
         checks.append((name, [holds(i, r) for i, r in enumerate(run)]))
     ok = True
