@@ -366,3 +366,16 @@ head split with a top-k exchange, and bf16 payload. Every numeric choice is a
 knob that is the same on gfx11 and gfx12 with no gating; cold-ring
 microbenchmarks use a working set larger than the 96 MiB cache; a sanitiser pass
 precedes timing; answers stay identical to the reference at every step.
+
+---
+
+## Refuted
+
+Measured on W7900 cards 0 and 3, chat-r9700, rows 8, context 16k, decode tok/s
+at 1/2/4/8 streams.
+
+| hypothesis | result |
+|---|---|
+| Routing the rdna3 GDN recurrence through the 8-way tiled per-token `g_gdn_recurrence` beats `g_gdn_chunk11` at 16 heads | slower: 212.1 ms over 144 launches against 111.5 ms over 140; prefill 7,269.9 against 7,945.6 pps |
+| The batched-decode cost of drafting is the verify spans | mostly not: drafting only while one row decodes (loom-serve `draft_rows`, branch `tp/adaptive-draft`) gave 256.1 / 242.0 / 394.3 / 542.8 against 253.6 / 241.1 / 389.6 / 534.9 drafting always; draft_depth 0 gives 244.1 / 402.5 / 561.7 at 2/4/8 |
+| The rest of that cost is the drafter's warm stage | no: skipping warm on steps that do not draft gave 246.0 / 231.7 / 380.7 / 537.4, flat to lower |
