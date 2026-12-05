@@ -354,3 +354,211 @@ command.def public target(@device) @llm_peer_reduce(%half: index, %rows: index) 
   kernel.launch @llm_peer_accumulate[%rows](%partial, %own, %flags, %base) : [index](buffer, buffer, buffer, offset)
   command.return
 }
+
+// THE OUTPUT HEAD'S EXCHANGE. Card c projects vocabulary rows
+// [124160c, +124160), which are chunks [970c, +970) of the head's per-chunk
+// maxima. Past the two hidden halves, each row has an 8272-byte lane in the
+// peer's region: the card's 970 chunk maxima (value bits, id), then for a
+// sampled row its 64 best logits (value bits, id) in (value desc, id asc)
+// order. The peer merges the maxima, so greedy rows see all 1940 chunks, and
+// writes -inf over the other card's vocabulary except those 64, so
+// g_head_select's top-k (k <= 64) over the whole row is the global top-k.
+func.def public inline @llm_head_row(%metadata: buffer, %row: index, %rows: index) -> (i1, i1) {
+  %zero = index.constant 0 : offset
+  %c16 = index.constant 16 : offset
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %zero_f = scalar.constant 0.0 : f32
+  %header = buffer.view %metadata[%zero] : buffer -> view<4xi32>
+  %count32 = view.load %header[0] : view<4xi32> -> i32
+  %count_bound = scalar.assume %count32 [range(%count32, 0, 8192)] : i32
+  %count = index.cast %count_bound : i32 to index
+  %live = index.cmp ult, %row, %count : index
+  %packets = buffer.view %metadata[%c16] : buffer -> view<[%rows]x9xi32>
+  %bounded = index.assume %row [lt(%row, %rows)] : index
+  %flags = view.load %packets[%bounded, 6] : view<[%rows]x9xi32> -> i32
+  %bit = scalar.andi %flags, %c1_i32 : i32
+  %selected = scalar.cmpi ne, %bit, %c0_i32 : i32
+  %temperature_bits = view.load %packets[%bounded, 2] : view<[%rows]x9xi32> -> i32
+  %temperature = scalar.bitcast %temperature_bits : i32 to f32
+  %drawn = scalar.cmpf ogt, %temperature, %zero_f : f32
+  %live_selected = scalar.andi %live, %selected : i1
+  %sampled = scalar.andi %live_selected, %drawn : i1
+  func.return %live_selected, %sampled : i1, i1
+}
+
+kernel.def export("llm_head_publish") @llm_head_publish(%rows: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%metadata: buffer, %logits: buffer, %partials: buffer, %published: buffer, %base: offset) {
+  %rows_raw = kernel.workgroup.count<x> : index
+  %rows = index.assume %rows_raw [range(%rows_raw, 1, 8192)] : index
+  %row_id = kernel.workgroup.id<x> : index
+  %row = index.assume %row_id [lt(%row_id, %rows)] : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  %c256 = index.constant 256 : index
+  %c970 = index.constant 970 : index
+  %c8o = index.constant 8 : offset
+  %lane_bytes = index.constant 8272 : offset
+  %cands_at = index.constant 7760 : offset
+  %vocab_slice = index.constant 124160 : index
+  %neg_inf = scalar.constant -3.0e38 : f32
+  %pos_inf = scalar.constant 3.0e38 : f32
+  %big = scalar.constant 2147483647 : i32
+  %minus_one = scalar.constant -1 : i32
+  %zero32 = scalar.constant 0 : i32
+  %shard = config.get @loom.shard : index
+  %live, %sampled = func.call @llm_head_row(%metadata, %row, %rows) : (buffer, index, index) -> (i1, i1)
+  %row_origin = index.scale %row, %lane_bytes : index, offset -> offset
+  %lane_origin = index.add %base, %row_origin : offset
+  scf.if %live {
+    %partial_view = buffer.view %partials[%zero] : buffer -> view<[%rows]x1940x2xi32>
+    %first_chunk = index.mul %shard, %c970 : index
+    scf.for %j = [%lane to %c970 step %c256] {
+      %chunk_value = index.add %first_chunk, %j : index
+      %chunk = index.assume %chunk_value [range(%chunk_value, 0, 1939)] : index
+      %pair = vector.load %partial_view[%row, %chunk, %c0] : view<[%rows]x1940x2xi32> -> vector<2xi32>
+      %slot = index.scale %j, %c8o : index, offset -> offset
+      %to_at = index.add %lane_origin, %slot : offset
+      %to = buffer.view %published[%to_at] : buffer -> view<2xi32>
+      vector.store %pair, %to[%c0] {cache_scope = system, cache_temporal = writeback} : vector<2xi32>, view<2xi32>
+    }
+  }
+  scf.if %sampled {
+    %logit_view = buffer.view %logits[%zero] : buffer -> view<[%rows]x248320xf32>
+    %first_vocab = index.mul %shard, %vocab_slice : index
+    %first_lane = index.cmp eq, %lane, %c0 : index
+    %cands_origin = index.add %lane_origin, %cands_at : offset
+    %last_v, %last_i = scf.for %r = [%c0 to %c64 step %c1](%pv = %pos_inf : f32, %pi = %zero32 : i32) -> (f32, i32) {
+      %first_round = index.cmp eq, %r, %c0 : index
+      %floor_i = scf.select %first_round, %minus_one, %pi : i32
+      %lv, %li = scf.for %v = [%lane to %vocab_slice step %c256](%bv = %neg_inf : f32, %bi = %big : i32) -> (f32, i32) {
+        %global_value = index.add %first_vocab, %v : index
+        %global = index.assume %global_value [range(%global_value, 0, 248319)] : index
+        %x = view.load %logit_view[%row, %global] : view<[%rows]x248320xf32> -> f32
+        %v32 = index.cast %global : index to i32
+        %below = scalar.cmpf olt, %x, %pv : f32
+        %tie = scalar.cmpf oeq, %x, %pv : f32
+        %after = scalar.cmpi sgt, %v32, %floor_i : i32
+        %tie_after = scalar.andi %tie, %after : i1
+        %eligible = scalar.ori %below, %tie_after : i1
+        %greater = scalar.cmpf ogt, %x, %bv : f32
+        %take = scalar.andi %eligible, %greater : i1
+        %nv = scf.select %take, %x, %bv : f32
+        %ni = scf.select %take, %v32, %bi : i32
+        scf.yield %nv, %ni : f32, i32
+      }
+      %best = kernel.workgroup.reduce<maxnumf> %lv : f32
+      %is_best = scalar.cmpf oeq, %lv, %best : f32
+      %cand_id = scf.select %is_best, %li, %big : i32
+      %winner = kernel.workgroup.reduce<minsi> %cand_id : i32
+      scf.if %first_lane {
+        %best_bits = scalar.bitcast %best : f32 to i32
+        %pair = vector.from_elements %best_bits, %winner : vector<2xi32>
+        %slot = index.scale %r, %c8o : index, offset -> offset
+        %to_at = index.add %cands_origin, %slot : offset
+        %to = buffer.view %published[%to_at] : buffer -> view<2xi32>
+        vector.store %pair, %to[%c0] {cache_scope = system, cache_temporal = writeback} : vector<2xi32>, view<2xi32>
+      }
+      scf.yield %best, %winner : f32, i32
+    }
+  }
+  kernel.return
+}
+
+kernel.def export("llm_head_combine") @llm_head_combine(%rows: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%metadata: buffer, %logits: buffer, %partials: buffer, %own: buffer, %flags: buffer, %base: offset) {
+  %rows_raw = kernel.workgroup.count<x> : index
+  %rows = index.assume %rows_raw [range(%rows_raw, 1, 8192)] : index
+  %row_id = kernel.workgroup.id<x> : index
+  %row = index.assume %row_id [lt(%row_id, %rows)] : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c64 = index.constant 64 : index
+  %c256 = index.constant 256 : index
+  %c970 = index.constant 970 : index
+  %c8o = index.constant 8 : offset
+  %lane_bytes = index.constant 8272 : offset
+  %cands_at = index.constant 7760 : offset
+  %vocab_slice = index.constant 124160 : index
+  %zero32 = scalar.constant 0 : i32
+  %top = scalar.constant 248320 : i32
+  %neg_inf = scalar.constant -3.0e38 : f32
+  %shard = config.get @loom.shard : index
+  %step_word = index.constant 22 : index
+  %verdict_origin = func.call @llm_peer_slot(%flags, %shard, %step_word) : (buffer, index, index) -> (offset)
+  %verdict_slot = buffer.view %flags[%verdict_origin] : buffer -> view<1xi32>
+  %verdict = view.load %verdict_slot[0] : view<1xi32> -> i32
+  %clean = scalar.cmpi eq, %verdict, %zero32 : i32
+  %live, %sampled = func.call @llm_head_row(%metadata, %row, %rows) : (buffer, index, index) -> (i1, i1)
+  %peer_card = index.sub %c1, %shard : index
+  %row_origin = index.scale %row, %lane_bytes : index, offset -> offset
+  %lane_origin = index.add %base, %row_origin : offset
+  %merge = scalar.andi %live, %clean : i1
+  scf.if %merge {
+    %partial_view = buffer.view %partials[%zero] : buffer -> view<[%rows]x1940x2xi32>
+    %first_chunk = index.mul %peer_card, %c970 : index
+    scf.for %j = [%lane to %c970 step %c256] {
+      %slot = index.scale %j, %c8o : index, offset -> offset
+      %from_at = index.add %lane_origin, %slot : offset
+      %from = buffer.view %own[%from_at] : buffer -> view<2xi32>
+      %pair = vector.load<volatile> %from[%c0] {cache_scope = system, cache_temporal = bypass} : view<2xi32> -> vector<2xi32>
+      %chunk_value = index.add %first_chunk, %j : index
+      %chunk = index.assume %chunk_value [range(%chunk_value, 0, 1939)] : index
+      vector.store %pair, %partial_view[%row, %chunk, %c0] : vector<2xi32>, view<[%rows]x1940x2xi32>
+    }
+  }
+  %merge_sampled = scalar.andi %sampled, %clean : i1
+  scf.if %merge_sampled {
+    %logit_view = buffer.view %logits[%zero] : buffer -> view<[%rows]x248320xf32>
+    %first_vocab = index.mul %peer_card, %vocab_slice : index
+    scf.for %v = [%lane to %vocab_slice step %c256] {
+      %global_value = index.add %first_vocab, %v : index
+      %global = index.assume %global_value [range(%global_value, 0, 248319)] : index
+      view.store %neg_inf, %logit_view[%row, %global] : f32, view<[%rows]x248320xf32>
+    }
+    kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+    %in_list = index.cmp ult, %lane, %c64 : index
+    scf.if %in_list {
+      %cands_origin = index.add %lane_origin, %cands_at : offset
+      %slot = index.scale %lane, %c8o : index, offset -> offset
+      %from_at = index.add %cands_origin, %slot : offset
+      %from = buffer.view %own[%from_at] : buffer -> view<2xi32>
+      %pair = vector.load<volatile> %from[%c0] {cache_scope = system, cache_temporal = bypass} : view<2xi32> -> vector<2xi32>
+      %bits = vector.extract %pair[0] : vector<2xi32> -> i32
+      %id = vector.extract %pair[1] : vector<2xi32> -> i32
+      %value = scalar.bitcast %bits : i32 to f32
+      %low = scalar.cmpi sge, %id, %zero32 : i32
+      %high = scalar.cmpi slt, %id, %top : i32
+      %valid = scalar.andi %low, %high : i1
+      scf.if %valid {
+        %id_bound = scalar.assume %id [range(%id, 0, 248319)] : i32
+        %column = index.cast %id_bound : i32 to index
+        view.store %value, %logit_view[%row, %column] : f32, view<[%rows]x248320xf32>
+      }
+    }
+  }
+  kernel.return
+}
+
+command.def public target(@device) @llm_peer_head(%rows: index) launch(%metadata: buffer, %logits: buffer, %partials: buffer, %own: buffer, %peer: buffer, %flags: buffer, %digest_word: buffer) {
+  %ring_rows = config.get @llm.ring_rows : index
+  %hidden_row_bytes = index.constant 8192 : offset
+  %base = index.scale %ring_rows, %hidden_row_bytes : index, offset -> offset
+  kernel.launch @llm_head_publish[%rows](%metadata, %logits, %partials, %peer, %base) : [index](buffer, buffer, buffer, buffer, offset)
+  kernel.launch @llm_peer_gate(%flags, %digest_word, %peer, %base) : (buffer, buffer, buffer, offset)
+  kernel.launch @llm_head_combine[%rows](%metadata, %logits, %partials, %own, %flags, %base) : [index](buffer, buffer, buffer, buffer, buffer, offset)
+  command.return
+}

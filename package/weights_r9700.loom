@@ -9167,7 +9167,8 @@ func.def @capture_strided(%key: buffer, %first: i64, %stride: i64, %length: i64,
 //   channels of its heads, as the c-th quarter-row of each half row;
 // - attn_q: rows [4096c, +4096) (query and gate of heads 8c..8c+7); attn_k,
 //   attn_v: rows [256c, +256) (KV head c); attn_output: columns
-//   [2048c, +2048), the c-th half of every row.
+//   [2048c, +2048), the c-th half of every row;
+// - output.weight: vocabulary rows [124160c, +124160).
 func.def public @prepare_weight(%key: buffer, %options: buffer) -> (i64) {
   %zero = scalar.constant 0 : i64
   %one = scalar.constant 1 : i64
@@ -9215,10 +9216,13 @@ func.def public @prepare_weight(%key: buffer, %options: buffer) -> (i64) {
   %is_ak = func.call @ends_with(%key, %ak_name) : (buffer, buffer) -> (i1)
   %is_av = func.call @ends_with(%key, %av_name) : (buffer, buffer) -> (i1)
   %is_ao = func.call @ends_with(%key, %ao_name) : (buffer, buffer) -> (i1)
+  %head_name = buffer.constant utf8("output.weight") : buffer
+  %is_head = func.call @same(%key, %head_name) : (buffer, buffer) -> (i1)
   %expert_rows = scalar.ori %is_gate, %is_up : i1
   %ffn_shared_rows = scalar.ori %is_sgate, %is_sup : i1
   %attn_qk = scalar.ori %is_aq, %is_ak : i1
-  %attn_rows = scalar.ori %attn_qk, %is_av : i1
+  %attn_qkv_rows = scalar.ori %attn_qk, %is_av : i1
+  %attn_rows = scalar.ori %attn_qkv_rows, %is_head : i1
   %shared_rows = scalar.ori %ffn_shared_rows, %attn_rows : i1
   %ffn_columns = scalar.ori %is_down, %is_sdown : i1
   %gdn_columns = scalar.ori %ffn_columns, %is_out : i1

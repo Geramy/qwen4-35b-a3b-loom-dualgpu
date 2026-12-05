@@ -1,7 +1,7 @@
 #!/bin/bash
 # usage: [BIN=path PKG_SRC=dir PRESET=chat-r9700 ROWS=2 CTX=32768] run_golden.sh LABEL PORT GPUS REPO [REFERENCE.json]
 # Serves REPO's program/ and package/ (with PKG_SRC's checkpoint and tokenizer) on
-# GPUS (one card, or two as a ring), runs golden.py, stops.
+# GPUS (one card, or two as a ring), runs golden.py (or CHECK=sample_check), stops.
 set -u
 H=$(cd "$(dirname "$0")" && pwd)
 LABEL=$1; PORT=$2; GPUS=$3; REPO=$4; REF=${5:-}
@@ -21,6 +21,6 @@ for i in $(seq 1 600); do
   kill -0 $SP 2>/dev/null || { echo "server died: $(grep -vE '^\s+0x' "$D/server.log" | tail -5)"; exit 1; }
   sleep 1
 done
-PORT=$PORT MODEL=bench0 python3 -I "$H/golden.py" "$D/golden.json" $REF 2>&1 | tee "$D/golden.txt"
+PORT=$PORT MODEL=bench0 python3 -I "$H/${CHECK:-golden}.py" "$D/${CHECK:-golden}.json" $REF 2>&1 | tee "$D/${CHECK:-golden}.txt"
 grep -iE 'resident|memory' "$D/server.log" | tail -4
 kill $SP; wait $SP 2>/dev/null

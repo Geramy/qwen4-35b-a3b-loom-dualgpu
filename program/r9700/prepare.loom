@@ -429,8 +429,10 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %halves = scalar.constant 2 : i64
   %one_half = scalar.muli %maximum, %lane_bytes : i64
   %hidden_region = scalar.muli %one_half, %halves : i64
-  %head_lane = scalar.constant 520 : i64
-  %head_region = scalar.muli %span_capacity, %head_lane : i64
+  %head_lane = scalar.constant 8272 : i64
+  %head_width = scalar.constant 8 : i64
+  %head_rows = scalar.muli %span_capacity, %head_width : i64
+  %head_region = scalar.muli %head_rows, %head_lane : i64
   %full_region = scalar.addi %hidden_region, %head_region : i64
   %region_bytes = scf.select %sharded, %full_region, %stub_bytes : i64
   %region_alignment = scalar.constant 256 : i64

@@ -24,11 +24,6 @@ for i in $(seq 1 600); do
   sleep 1
 done
 PORT=$PORT PROMPT=${PROMPT:-3} N=${N:-2} GEN=${GEN:-16} python3 -I "$H/profile_requests.py"
-python3 -I - "$PORT" <<'PY'
-import json, re, sys, urllib.request
-text = urllib.request.urlopen(f"http://127.0.0.1:{sys.argv[1]}/v1/status", timeout=30).read().decode()
-for key, value in re.findall(r'"((?:draft|accepted|proposed)[a-z_]*)"\s*:\s*([0-9]+)', text):
-    print("status", key, value)
-PY
+for path in metrics logz; do curl -s --max-time 20 "http://127.0.0.1:$PORT/$path" | grep -iE 'draft|accepted|proposed' | head -20 | sed "s/^/$path: /"; done
 kill -INT $SP; wait $SP 2>/dev/null
 grep -vE '^\s+0x' "$D/server.log" | tail -${TAIL:-120}
