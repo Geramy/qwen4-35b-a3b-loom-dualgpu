@@ -1,0 +1,74 @@
+// Load-time gather declared by package/weights_r9700.loom: keeps bytes
+// [first, first + slice) of every |row_bytes| row of a staged tensor. The cut
+// falls on whole superblocks, so this moves bytes and nothing else. Bytewise,
+// because a Q6_K superblock is 210 bytes and its halves are not word-aligned.
+
+target.decl @device
+
+config.decl @llm.slice_rows : i64
+
+config.decl @llm.slice_input : i64
+
+config.decl @llm.slice_row_bytes : i64
+
+config.decl @llm.slice_first : i64
+
+config.decl @llm.slice_bytes : i64
+
+kernel.def export("g_weight_slice_rows") @g_weight_slice_rows(%groups: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%groups, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%rows64: i64, %in64: i64, %row64: i64, %first64: i64, %slice64: i64, %output: buffer, %input: buffer) {
+  %rows_b = scalar.assume %rows64 [range(%rows64, 1, 1073741824)] : i64
+  %in_b = scalar.assume %in64 [range(%in64, 0, 9223372036854775807)] : i64
+  %row_b = scalar.assume %row64 [range(%row64, 1, 65536)] : i64
+  %first_b = scalar.assume %first64 [range(%first64, 0, 65536)] : i64
+  %slice_b = scalar.assume %slice64 [range(%slice64, 1, 65536)] : i64
+  %rows = index.cast %rows_b : i64 to index
+  %row_bytes = index.cast %row_b : i64 to offset
+  %first = index.cast %first_b : i64 to offset
+  %slice_n = index.cast %slice_b : i64 to index
+  %slice = index.cast %slice_b : i64 to offset
+  %in_origin = index.cast %in_b : i64 to offset
+  %c4 = index.constant 4 : index
+  %c64 = index.constant 64 : index
+  %wg = kernel.workgroup.id<x> : index
+  %lane_id = kernel.workitem.id<x> : index
+  %sub = index.div %lane_id, %c64 : index
+  %lane = index.rem %lane_id, %c64 : index
+  %row_base = index.mul %wg, %c4 : index
+  %row = index.add %row_base, %sub : index
+  %live = index.cmp ult, %row, %rows : index
+  scf.if %live {
+    %source_row = index.scale %row, %row_bytes : index, offset -> offset
+    %source_at = index.add %source_row, %first : offset
+    %source_origin = index.add %source_at, %in_origin : offset
+    %target_origin = index.scale %row, %slice : index, offset -> offset
+    scf.for %b = [%lane to %slice_n step %c64] {
+      %byte = index.cast %b : index to offset
+      %from_at = index.add %source_origin, %byte : offset
+      %to_at = index.add %target_origin, %byte : offset
+      %from = buffer.view %input[%from_at] : buffer -> view<1xi8>
+      %to = buffer.view %output[%to_at] : buffer -> view<1xi8>
+      %value = view.load %from[0] : view<1xi8> -> i8
+      view.store %value, %to[0] : i8, view<1xi8>
+    }
+  }
+  kernel.return
+}
+
+command.def public target(@device) @llm_weight_slice() launch(%output: buffer, %input: buffer) {
+  %rows64 = config.get @llm.slice_rows : i64
+  %in64 = config.get @llm.slice_input : i64
+  %row64 = config.get @llm.slice_row_bytes : i64
+  %first64 = config.get @llm.slice_first : i64
+  %slice64 = config.get @llm.slice_bytes : i64
+  %rows = index.cast %rows64 : i64 to index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %padded = index.add %rows, %c3 : index
+  %groups = index.div %padded, %c4 : index
+  kernel.launch @g_weight_slice_rows[%groups](%rows64, %in64, %row64, %first64, %slice64, %output, %input) : [index](i64, i64, i64, i64, i64, buffer, buffer)
+  command.return
+}

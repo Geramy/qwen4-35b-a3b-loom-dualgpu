@@ -253,7 +253,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %two_cards = scalar.constant 2 : i64
   %is_ring = scalar.cmpi eq, %shards, %two_cards : i64
   %is_ring32 = scalar.extui %is_ring : i1 to i32
-  %ring_error = buffer.constant utf8("this package holds half the experts per card and serves only as a two-card ring; serve one card with the upstream chat-r9700 programs") : buffer
+  %ring_error = buffer.constant utf8("this package holds half of every split tensor per card and serves only as a two-card ring; serve one card with the upstream chat-r9700 programs") : buffer
   func.call @require(%is_ring32, %ring_error) : (i32, buffer)
   %shards_key = buffer.constant utf8("loom.shards") : buffer
   %shard_key = buffer.constant utf8("loom.shard") : buffer

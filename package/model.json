@@ -58,7 +58,7 @@
       "libraries": [
         "program/r9700/llm.loom",
         "program/r9700/peer_sync.loom",
-        "program/r9700/expert_shard.loom"
+        "program/r9700/weight_slice.loom"
       ]
     }
   },

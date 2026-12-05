@@ -9097,27 +9097,80 @@ func.def @ends_with(%key: buffer, %suffix: buffer) -> (i1) {
   func.return %result : i1
 }
 
-// Two cards hold half the experts of every target layer each: card c captures
-// experts [128c, 128c + 128) of blk.0-39 ffn_{gate,up,down}_exps as one range,
-// since the expert is the outermost dimension. Each GDN input projection
-// (12288 rows: q, k, v, z) is held as the six 1024-row blocks of card c's key
-// heads 8c..8c+7 and value heads 8c..8c+7, 16+8c..16+8c+7, in the order
-// q, k, v, v, z, z. The MTP layer (blk.40) stays whole on both cards. Every
-// other tensor follows the conversion policy.
+// Declares the gather stage llm_weight_slice (program/r9700/weight_slice.loom)
+// that keeps [first, first + slice) of every |row_bytes| row of |key|, and
+// returns the bytes it leaves resident.
+func.def @declare_slice(%key: buffer, %whole: i64, %row_bytes: i64, %first: i64, %slice: i64) -> (i64) {
+  %zero = scalar.constant 0 : i64
+  %rows = scalar.divui %whole, %row_bytes : i64
+  %root = buffer.constant utf8("llm_weight_slice") : buffer
+  %stage = func.call @stage(%root, %zero) : (buffer, i64) -> (i32)
+  %source = scalar.constant 0 : i32
+  %key_extent = buffer.length %key
+  %key_length = index.cast %key_extent : offset to i64
+  %alignment = scalar.constant 256 : i64
+  %input = func.call @input(%source, %key, %zero, %key_length, %zero, %whole, %alignment) : (i32, buffer, i64, i64, i64, i64, i64) -> (i64)
+  %rows_key = buffer.constant utf8("llm.slice_rows") : buffer
+  %input_key = buffer.constant utf8("llm.slice_input") : buffer
+  %row_key = buffer.constant utf8("llm.slice_row_bytes") : buffer
+  %first_key = buffer.constant utf8("llm.slice_first") : buffer
+  %bytes_key = buffer.constant utf8("llm.slice_bytes") : buffer
+  func.call @config_i64(%stage, %rows_key, %rows) : (i32, buffer, i64)
+  func.call @config_i64(%stage, %input_key, %input) : (i32, buffer, i64)
+  func.call @config_i64(%stage, %row_key, %row_bytes) : (i32, buffer, i64)
+  func.call @config_i64(%stage, %first_key, %first) : (i32, buffer, i64)
+  func.call @config_i64(%stage, %bytes_key, %slice) : (i32, buffer, i64)
+  %held = scalar.muli %rows, %slice : i64
+  func.return %held : i64
+}
+
+// Whole length of |key| in the checkpoint.
+func.def @whole_bytes(%key: buffer) -> (i64) {
+  %zero = scalar.constant 0 : i64
+  %source = scalar.constant 0 : i32
+  %key_extent = buffer.length %key
+  %key_length = index.cast %key_extent : offset to i64
+  %metadata, %whole = func.call @parameter(%source, %key, %zero, %key_length) : (i32, buffer, i64, i64) -> (buffer, i64)
+  func.return %whole : i64
+}
+
+// Captures |count| ranges of |length| bytes at first + i * stride, in order.
+func.def @capture_strided(%key: buffer, %first: i64, %stride: i64, %length: i64, %count: i64) -> (i64) {
+  %zero = scalar.constant 0 : i64
+  %source = scalar.constant 0 : i32
+  %key_extent = buffer.length %key
+  %key_length = index.cast %key_extent : offset to i64
+  %alignment = scalar.constant 256 : i64
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %bounded = scalar.assume %count [range(%count, 1, 1048576)] : i64
+  %n = index.cast %bounded : i64 to index
+  scf.for %i = [%c0 to %n step %c1] {
+    %i64 = index.cast %i : index to i64
+    %step = scalar.muli %i64, %stride : i64
+    %at = scalar.addi %first, %step : i64
+    %captured = func.call @input(%source, %key, %zero, %key_length, %at, %length, %alignment) : (i32, buffer, i64, i64, i64, i64, i64) -> (i64)
+  }
+  %held = scalar.muli %count, %length : i64
+  func.return %held : i64
+}
+
+// The two-card split of the target layers (blk.0-39); the MTP layer (blk.40)
+// and everything else follow the conversion policy whole. Card c holds:
+// - attn_qkv_gate: the six 1024-row blocks of its key heads 8c..8c+7 and
+//   value heads 8c..8c+7, 16+8c..16+8c+7, in the order q, k, v, v, z, z;
+// - ffn_{gate,up}_exps: rows [256c, 256c + 256) of every expert;
+//   ffn_{gate,up}_shexp: rows [256c, 256c + 256);
+// - ffn_down_exps, ffn_down_shexp: the matching 256 of 512 input columns, the
+//   c-th of each row's two superblocks, gathered by llm_weight_slice.
 func.def public @prepare_weight(%key: buffer, %options: buffer) -> (i64) {
   %zero = scalar.constant 0 : i64
+  %one = scalar.constant 1 : i64
   %two = scalar.constant 2 : i64
+  %true = scalar.constant true : i1
   %shards, %shard = func.call @ring_identity(%options) : (buffer) -> (i64, i64)
   %sharded = scalar.cmpi eq, %shards, %two : i64
-  %gate_name = buffer.constant utf8(".ffn_gate_exps.weight") : buffer
-  %up_name = buffer.constant utf8(".ffn_up_exps.weight") : buffer
-  %down_name = buffer.constant utf8(".ffn_down_exps.weight") : buffer
   %mtp_name = buffer.constant utf8("blk.40.") : buffer
-  %is_gate = func.call @ends_with(%key, %gate_name) : (buffer, buffer) -> (i1)
-  %is_up = func.call @ends_with(%key, %up_name) : (buffer, buffer) -> (i1)
-  %is_down = func.call @ends_with(%key, %down_name) : (buffer, buffer) -> (i1)
-  %gate_up = scalar.ori %is_gate, %is_up : i1
-  %expert = scalar.ori %gate_up, %is_down : i1
   %key_bytes = buffer.length %key
   %prefix_bytes = buffer.length %mtp_name
   %o = index.constant 0 : offset
@@ -9131,60 +9184,90 @@ func.def public @prepare_weight(%key: buffer, %options: buffer) -> (i64) {
     %no = scalar.constant false : i1
     scf.yield %no : i1
   }
-  %true = scalar.constant true : i1
   %target = scalar.xori %is_mtp, %true : i1
-  %target_expert = scalar.andi %expert, %target : i1
+  %split = scalar.andi %target, %sharded : i1
   %qkv_name = buffer.constant utf8(".attn_qkv_gate.weight") : buffer
+  %gate_name = buffer.constant utf8(".ffn_gate_exps.weight") : buffer
+  %up_name = buffer.constant utf8(".ffn_up_exps.weight") : buffer
+  %down_name = buffer.constant utf8(".ffn_down_exps.weight") : buffer
+  %sgate_name = buffer.constant utf8(".ffn_gate_shexp.weight") : buffer
+  %sup_name = buffer.constant utf8(".ffn_up_shexp.weight") : buffer
+  %sdown_name = buffer.constant utf8(".ffn_down_shexp.weight") : buffer
   %is_qkv = func.call @ends_with(%key, %qkv_name) : (buffer, buffer) -> (i1)
-  %qkv_slice = scalar.andi %is_qkv, %sharded : i1
-  %slice = scalar.andi %target_expert, %sharded : i1
-  %bytes = scf.if %qkv_slice -> (i64) {
-    %source = scalar.constant 0 : i32
-    %key_length = index.cast %key_bytes : offset to i64
-    %metadata, %whole = func.call @parameter(%source, %key, %zero, %key_length) : (i32, buffer, i64, i64) -> (buffer, i64)
+  %is_gate = func.call @ends_with(%key, %gate_name) : (buffer, buffer) -> (i1)
+  %is_up = func.call @ends_with(%key, %up_name) : (buffer, buffer) -> (i1)
+  %is_down = func.call @ends_with(%key, %down_name) : (buffer, buffer) -> (i1)
+  %is_sgate = func.call @ends_with(%key, %sgate_name) : (buffer, buffer) -> (i1)
+  %is_sup = func.call @ends_with(%key, %sup_name) : (buffer, buffer) -> (i1)
+  %is_sdown = func.call @ends_with(%key, %sdown_name) : (buffer, buffer) -> (i1)
+  %expert_rows = scalar.ori %is_gate, %is_up : i1
+  %shared_rows = scalar.ori %is_sgate, %is_sup : i1
+  %columns = scalar.ori %is_down, %is_sdown : i1
+  %qkv = scalar.andi %is_qkv, %split : i1
+  %experts = scalar.andi %expert_rows, %split : i1
+  %shared = scalar.andi %shared_rows, %split : i1
+  %cut = scalar.andi %columns, %split : i1
+  %shape_error = buffer.constant utf8("a split tensor is not a whole number of bytes over its rows") : buffer
+  %bytes = scf.if %qkv -> (i64) {
+    %whole = func.call @whole_bytes(%key) : (buffer) -> (i64)
     %all_rows = scalar.constant 12288 : i64
     %row_bytes = scalar.divui %whole, %all_rows : i64
     %rest = scalar.remui %whole, %all_rows : i64
-    %whole_rows = scalar.cmpi eq, %rest, %zero : i64
-    %whole_rows32 = scalar.extui %whole_rows : i1 to i32
-    %rows_error = buffer.constant utf8("a GDN input projection is not a whole number of bytes over 12288 rows") : buffer
-    func.call @require(%whole_rows32, %rows_error) : (i32, buffer)
+    %exact = scalar.cmpi eq, %rest, %zero : i64
+    %exact32 = scalar.extui %exact : i1 to i32
+    func.call @require(%exact32, %shape_error) : (i32, buffer)
     %block_rows = scalar.constant 1024 : i64
     %block_bytes = scalar.muli %block_rows, %row_bytes : i64
-    %alignment = scalar.constant 256 : i64
-    %c0 = index.constant 0 : index
-    %c1 = index.constant 1 : index
-    %c6 = index.constant 6 : index
-    scf.for %b = [%c0 to %c6 step %c1] {
-      %b64 = index.cast %b : index to i64
-      %pair = scalar.muli %b64, %two : i64
-      %block = scalar.addi %pair, %shard : i64
-      %first = scalar.muli %block, %block_bytes : i64
-      %captured = func.call @input(%source, %key, %zero, %key_length, %first, %block_bytes, %alignment) : (i32, buffer, i64, i64, i64, i64, i64) -> (i64)
+    %first = scalar.muli %shard, %block_bytes : i64
+    %stride = scalar.muli %two, %block_bytes : i64
+    %blocks = scalar.constant 6 : i64
+    %held = func.call @capture_strided(%key, %first, %stride, %block_bytes, %blocks) : (buffer, i64, i64, i64, i64) -> (i64)
+    scf.yield %held : i64
+  } else {
+    %rest_bytes = scf.if %experts -> (i64) {
+      %whole = func.call @whole_bytes(%key) : (buffer) -> (i64)
+      %count = scalar.constant 256 : i64
+      %expert_bytes = scalar.divui %whole, %count : i64
+      %rest = scalar.remui %whole, %count : i64
+      %exact = scalar.cmpi eq, %rest, %zero : i64
+      %exact32 = scalar.extui %exact : i1 to i32
+      func.call @require(%exact32, %shape_error) : (i32, buffer)
+      %half = scalar.divui %expert_bytes, %two : i64
+      %first = scalar.muli %shard, %half : i64
+      %held = func.call @capture_strided(%key, %first, %expert_bytes, %half, %count) : (buffer, i64, i64, i64, i64) -> (i64)
+      scf.yield %held : i64
+    } else {
+      %more_bytes = scf.if %shared -> (i64) {
+        %whole = func.call @whole_bytes(%key) : (buffer) -> (i64)
+        %half = scalar.divui %whole, %two : i64
+        %first = scalar.muli %shard, %half : i64
+        %held = func.call @capture_strided(%key, %first, %whole, %half, %one) : (buffer, i64, i64, i64, i64) -> (i64)
+        scf.yield %held : i64
+      } else {
+        %last_bytes = scf.if %cut -> (i64) {
+          %whole = func.call @whole_bytes(%key) : (buffer) -> (i64)
+          %expert_count = scalar.constant 256 : i64
+          %out_rows = scalar.constant 2048 : i64
+          %expert_total = scalar.muli %expert_count, %out_rows : i64
+          %rows = scf.select %is_down, %expert_total, %out_rows : i64
+          %row_bytes = scalar.divui %whole, %rows : i64
+          %rest = scalar.remui %whole, %rows : i64
+          %exact = scalar.cmpi eq, %rest, %zero : i64
+          %exact32 = scalar.extui %exact : i1 to i32
+          func.call @require(%exact32, %shape_error) : (i32, buffer)
+          %half = scalar.divui %row_bytes, %two : i64
+          %first = scalar.muli %shard, %half : i64
+          %held = func.call @declare_slice(%key, %whole, %row_bytes, %first, %half) : (buffer, i64, i64, i64, i64) -> (i64)
+          scf.yield %held : i64
+        } else {
+          %converted = func.call @prepare_converted(%key) : (buffer) -> (i64)
+          scf.yield %converted : i64
+        }
+        scf.yield %last_bytes : i64
+      }
+      scf.yield %more_bytes : i64
     }
-    %held_blocks = scalar.constant 6 : i64
-    %held_bytes = scalar.muli %held_blocks, %block_bytes : i64
-    scf.yield %held_bytes : i64
-  } else {
-  %expert_bytes = scf.if %slice -> (i64) {
-    %source = scalar.constant 0 : i32
-    %key_length = index.cast %key_bytes : offset to i64
-    %metadata, %whole = func.call @parameter(%source, %key, %zero, %key_length) : (i32, buffer, i64, i64) -> (buffer, i64)
-    %half = scalar.divui %whole, %two : i64
-    %rest = scalar.remui %whole, %two : i64
-    %even = scalar.cmpi eq, %rest, %zero : i64
-    %even32 = scalar.extui %even : i1 to i32
-    %odd_error = buffer.constant utf8("an expert tensor does not divide into two halves of 128 experts") : buffer
-    func.call @require(%even32, %odd_error) : (i32, buffer)
-    %first = scalar.muli %shard, %half : i64
-    %alignment = scalar.constant 256 : i64
-    %captured = func.call @input(%source, %key, %zero, %key_length, %first, %half, %alignment) : (i32, buffer, i64, i64, i64, i64, i64) -> (i64)
-    scf.yield %half : i64
-  } else {
-    %converted = func.call @prepare_converted(%key) : (buffer) -> (i64)
-    scf.yield %converted : i64
-  }
-  scf.yield %expert_bytes : i64
+    scf.yield %rest_bytes : i64
   }
   func.return %bytes : i64
 }
