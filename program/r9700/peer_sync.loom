@@ -7,12 +7,11 @@
 // reservation and holds admission until every shard has, so the program primes
 // nothing.
 //
-// A region holds two halves of llm.ring_rows rows of 2048 f32. Reduces alternate
-// between the halves (mixer output, then MoE output, every layer), so a card
-// writing half h at reduce n+2 has passed reduce n+1's gate, which the peer
-// raises only after it finished reading half h at reduce n. The halves are sized
-// by the largest epoch, not this stage's: consecutive steps may run different
-// shapes.
+// A region holds two halves of llm.ring_rows rows of 2048 bf16. Consecutive
+// reduces alternate halves (the dispatch passes the parity), so a card writing
+// half h at reduce n+2 has passed reduce n+1's gate, which the peer raises only
+// after it finished reading half h at reduce n. The halves are sized by the
+// largest epoch, not this stage's: consecutive steps may run different shapes.
 //
 // Slot words: 0 PUBLISHED; 8..14 the await's timeout record; 16 plan digest,
 // 17 live span count; 18 STICKY fault (1 expiry, 2 digest mismatch, 3 span
@@ -261,23 +260,29 @@ kernel.def export("llm_peer_copy") @llm_peer_copy(%rows: index) {
   kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%partial: buffer, %published: buffer, %base: offset) {
   %c0 = index.constant 0 : index
+  %c16 = index.constant 16 : offset
   %c32 = index.constant 32 : offset
-  %vectors = index.constant 256 : index
   %row_bytes = index.constant 8192 : offset
+  %lane_row_bytes = index.constant 4096 : offset
   %row = kernel.workgroup.id<x> : index
   %lane = kernel.workitem.id<x> : index
   %row_origin = index.scale %row, %row_bytes : index, offset -> offset
   %byte = index.scale %lane, %c32 : index, offset -> offset
   %at = index.add %row_origin, %byte : offset
-  %to_at = index.add %at, %base : offset
+  %lane_origin = index.scale %row, %lane_row_bytes : index, offset -> offset
+  %lane_byte = index.scale %lane, %c16 : index, offset -> offset
+  %lane_at = index.add %lane_origin, %lane_byte : offset
+  %to_at = index.add %lane_at, %base : offset
   %from = buffer.view %partial[%at] : buffer -> view<8xf32>
-  %to = buffer.view %published[%to_at] : buffer -> view<8xf32>
+  %to = buffer.view %published[%to_at] : buffer -> view<8xbf16>
   %value = vector.load %from[%c0] : view<8xf32> -> vector<8xf32>
-  vector.store %value, %to[%c0] {cache_scope = system, cache_temporal = writeback} : vector<8xf32>, view<8xf32>
+  %narrow = vector.fptrunc %value : vector<8xf32> to vector<8xbf16>
+  vector.store %narrow, %to[%c0] {cache_scope = system, cache_temporal = writeback} : vector<8xbf16>, view<8xbf16>
   kernel.return
 }
 
-// partial = partial + peer, f32. Commutative, so both cards hold the same sum.
+// partial = bf16(partial) + peer. Each card rounds its own partial exactly as it
+// rounded the copy it sent, so both cards add the same two values.
 kernel.def export("llm_peer_accumulate") @llm_peer_accumulate(%rows: index) {
   %c1 = index.constant 1 : index
   %threads = index.constant 256 : index
@@ -300,11 +305,19 @@ kernel.def export("llm_peer_accumulate") @llm_peer_accumulate(%rows: index) {
   %row_origin = index.scale %row, %row_bytes : index, offset -> offset
   %byte = index.scale %lane, %c32 : index, offset -> offset
   %at = index.add %row_origin, %byte : offset
-  %peer_at = index.add %at, %base : offset
+  %c16 = index.constant 16 : offset
+  %lane_row_bytes = index.constant 4096 : offset
+  %lane_origin = index.scale %row, %lane_row_bytes : index, offset -> offset
+  %lane_byte = index.scale %lane, %c16 : index, offset -> offset
+  %lane_at = index.add %lane_origin, %lane_byte : offset
+  %peer_at = index.add %lane_at, %base : offset
   %mine_view = buffer.view %partial[%at] : buffer -> view<8xf32>
-  %theirs_view = buffer.view %peer[%peer_at] : buffer -> view<8xf32>
-  %mine = vector.load %mine_view[%c0] : view<8xf32> -> vector<8xf32>
-  %theirs = vector.load<volatile> %theirs_view[%c0] {cache_scope = system, cache_temporal = bypass} : view<8xf32> -> vector<8xf32>
+  %theirs_view = buffer.view %peer[%peer_at] : buffer -> view<8xbf16>
+  %mine_wide = vector.load %mine_view[%c0] : view<8xf32> -> vector<8xf32>
+  %mine_narrow = vector.fptrunc %mine_wide : vector<8xf32> to vector<8xbf16>
+  %mine = vector.extf %mine_narrow : vector<8xbf16> to vector<8xf32>
+  %theirs_narrow = vector.load<volatile> %theirs_view[%c0] {cache_scope = system, cache_temporal = bypass} : view<8xbf16> -> vector<8xbf16>
+  %theirs = vector.extf %theirs_narrow : vector<8xbf16> to vector<8xf32>
   %sum = vector.addf %mine, %theirs : vector<8xf32>
   %value = scf.select %faulted, %nan, %sum : vector<8xf32>
   vector.store %value, %mine_view[%c0] : vector<8xf32>, view<8xf32>
@@ -333,35 +346,11 @@ command.def public target(@device) @llm_peer_plan() launch(%metadata: buffer, %d
 // storage ordinal 0, %peer ordinal 1, %flags ordinal 2.
 command.def public target(@device) @llm_peer_reduce(%half: index, %rows: index) launch(%partial: buffer, %own: buffer, %peer: buffer, %flags: buffer, %digest_word: buffer) {
   %ring_rows = config.get @llm.ring_rows : index
-  %row_bytes = index.constant 8192 : offset
+  %row_bytes = index.constant 4096 : offset
   %half_bytes = index.scale %ring_rows, %row_bytes : index, offset -> offset
   %base = index.scale %half, %half_bytes : index, offset -> offset
   kernel.launch @llm_peer_copy[%rows](%partial, %peer, %base) : [index](buffer, buffer, offset)
   kernel.launch @llm_peer_gate(%flags, %digest_word, %peer, %base) : (buffer, buffer, buffer, offset)
   kernel.launch @llm_peer_accumulate[%rows](%partial, %own, %flags, %base) : [index](buffer, buffer, buffer, offset)
   command.return
-}
-
-// Halves a replicated sublayer's output before its reduce, so that the sum of
-// two exact halves reproduces it bit for bit. Used only where both cards still
-// compute the whole sublayer.
-kernel.def export("llm_peer_halve") @llm_peer_halve(%rows: index) {
-  %c1 = index.constant 1 : index
-  %threads = index.constant 256 : index
-  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
-} launch(%partial: buffer) {
-  %c0 = index.constant 0 : index
-  %c32 = index.constant 32 : offset
-  %row_bytes = index.constant 8192 : offset
-  %half = vector.splatf 0.5 : vector<8xf32>
-  %row = kernel.workgroup.id<x> : index
-  %lane = kernel.workitem.id<x> : index
-  %row_origin = index.scale %row, %row_bytes : index, offset -> offset
-  %byte = index.scale %lane, %c32 : index, offset -> offset
-  %at = index.add %row_origin, %byte : offset
-  %view = buffer.view %partial[%at] : buffer -> view<8xf32>
-  %value = vector.load %view[%c0] : view<8xf32> -> vector<8xf32>
-  %scaled = vector.mulf %value, %half : vector<8xf32>
-  vector.store %scaled, %view[%c0] : vector<8xf32>, view<8xf32>
-  kernel.return
 }
