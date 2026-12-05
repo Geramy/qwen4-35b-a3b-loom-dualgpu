@@ -9164,7 +9164,10 @@ func.def @capture_strided(%key: buffer, %first: i64, %stride: i64, %length: i64,
 // - ffn_down_exps, ffn_down_shexp: the matching 256 of 512 input columns, the
 //   c-th of each row's two superblocks, gathered by llm_weight_slice;
 // - ssm_out: columns [1024c, +1024) and [2048 + 1024c, +1024), the value
-//   channels of its heads, as the c-th quarter-row of each half row.
+//   channels of its heads, as the c-th quarter-row of each half row;
+// - attn_q: rows [4096c, +4096) (query and gate of heads 8c..8c+7); attn_k,
+//   attn_v: rows [256c, +256) (KV head c); attn_output: columns
+//   [2048c, +2048), the c-th half of every row.
 func.def public @prepare_weight(%key: buffer, %options: buffer) -> (i64) {
   %zero = scalar.constant 0 : i64
   %one = scalar.constant 1 : i64
@@ -9204,10 +9207,22 @@ func.def public @prepare_weight(%key: buffer, %options: buffer) -> (i64) {
   %is_sdown = func.call @ends_with(%key, %sdown_name) : (buffer, buffer) -> (i1)
   %out_name = buffer.constant utf8(".ssm_out.weight") : buffer
   %is_out = func.call @ends_with(%key, %out_name) : (buffer, buffer) -> (i1)
+  %aq_name = buffer.constant utf8(".attn_q.weight") : buffer
+  %ak_name = buffer.constant utf8(".attn_k.weight") : buffer
+  %av_name = buffer.constant utf8(".attn_v.weight") : buffer
+  %ao_name = buffer.constant utf8(".attn_output.weight") : buffer
+  %is_aq = func.call @ends_with(%key, %aq_name) : (buffer, buffer) -> (i1)
+  %is_ak = func.call @ends_with(%key, %ak_name) : (buffer, buffer) -> (i1)
+  %is_av = func.call @ends_with(%key, %av_name) : (buffer, buffer) -> (i1)
+  %is_ao = func.call @ends_with(%key, %ao_name) : (buffer, buffer) -> (i1)
   %expert_rows = scalar.ori %is_gate, %is_up : i1
-  %shared_rows = scalar.ori %is_sgate, %is_sup : i1
+  %ffn_shared_rows = scalar.ori %is_sgate, %is_sup : i1
+  %attn_qk = scalar.ori %is_aq, %is_ak : i1
+  %attn_rows = scalar.ori %attn_qk, %is_av : i1
+  %shared_rows = scalar.ori %ffn_shared_rows, %attn_rows : i1
   %ffn_columns = scalar.ori %is_down, %is_sdown : i1
-  %columns = scalar.ori %ffn_columns, %is_out : i1
+  %gdn_columns = scalar.ori %ffn_columns, %is_out : i1
+  %columns = scalar.ori %gdn_columns, %is_ao : i1
   %qkv = scalar.andi %is_qkv, %split : i1
   %experts = scalar.andi %expert_rows, %split : i1
   %shared = scalar.andi %shared_rows, %split : i1
@@ -9256,7 +9271,8 @@ func.def public @prepare_weight(%key: buffer, %options: buffer) -> (i64) {
           %expert_total = scalar.muli %expert_count, %out_rows : i64
           %half_rows = scalar.constant 4096 : i64
           %ffn_rows = scf.select %is_down, %expert_total, %out_rows : i64
-          %rows = scf.select %is_out, %half_rows, %ffn_rows : i64
+          %gdn_rows = scf.select %is_out, %half_rows, %ffn_rows : i64
+          %rows = scf.select %is_ao, %out_rows, %gdn_rows : i64
           %row_bytes = scalar.divui %whole, %rows : i64
           %rest = scalar.remui %whole, %rows : i64
           %exact = scalar.cmpi eq, %rest, %zero : i64
