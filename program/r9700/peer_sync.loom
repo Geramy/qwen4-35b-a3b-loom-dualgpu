@@ -190,14 +190,13 @@ func.def public inline @llm_peer_agree(%flags: buffer, %shard: index, %shards: i
 // Spins until every other slot's |word| reaches |target| (signed difference, so
 // a wrapped counter still compares). Bounded; expiry records itself in words
 // 8..12 and poisons the step.
-func.def public inline @llm_peer_await(%flags: buffer, %shard: index, %shards: index, %word: index, %target: i32, %patient: i1) -> (i1) {
+func.def public inline @llm_peer_await(%flags: buffer, %shard: index, %shards: index, %word: index, %target: i32, %patient: i1, %limit: index) -> (i1) {
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %zero32 = scalar.constant 0 : i32
   %one32 = scalar.constant 1 : i32
   %true = scalar.constant true : i1
   %false = scalar.constant false : i1
-  %limit = index.constant 16777216 : index
   %w_timeout = index.constant 8 : index
   %w_peer = index.constant 9 : index
   %w_word = index.constant 10 : index
@@ -279,7 +278,8 @@ kernel.def export("llm_peer_gate") @llm_peer_gate() {
   %flushed = view.load<volatile> %flush_view[0] {cache_scope = system, cache_temporal = bypass} : view<1xi32> -> i32
   %previous = view.atomic.rmw<addi> %one32, %mine[0] {ordering = release, scope = system} : i32, view<1xi32> -> i32
   %target = scalar.addi %previous, %one32 : i32
-  %late = func.call @llm_peer_await(%flags, %shard, %shards, %published_word, %target, %patient) : (buffer, index, index, index, i32, i1) -> (i1)
+  %gate_limit = index.constant 67108864 : index
+  %late = func.call @llm_peer_await(%flags, %shard, %shards, %published_word, %target, %patient, %gate_limit) : (buffer, index, index, index, i32, i1, index) -> (i1)
   %split = func.call @llm_peer_agree(%flags, %shard, %shards, %digest_slot, %digest, %live_spans) : (buffer, index, index, index, i32, i32) -> (i1)
   %faulted = scalar.ori %late, %split : i1
   scf.if %faulted {
@@ -443,7 +443,10 @@ kernel.def export("llm_peer_stage") @llm_peer_stage() {
     %sticky = func.call @llm_peer_observe(%flags, %shard, %w_sticky) : (buffer, index, index) -> (i32)
     %broken = scalar.cmpi ne, %sticky, %zero32 : i32
     %patient = scalar.xori %broken, %true : i1
-    %late = func.call @llm_peer_await(%flags, %shard, %shards, %w_stage, %target, %patient) : (buffer, index, index, index, i32, i1) -> (i1)
+    // A stage's first run on a card is compiled first, so the cards can start
+    // it tens of seconds apart; this wait absorbs that and must not expire.
+    %stage_limit = index.constant 268435456 : index
+    %late = func.call @llm_peer_await(%flags, %shard, %shards, %w_stage, %target, %patient, %stage_limit) : (buffer, index, index, index, i32, i1, index) -> (i1)
     %split = scf.if %patient -> (i1) {
       %differs = func.call @llm_peer_agree(%flags, %shard, %shards, %w_digest, %digest, %live_spans) : (buffer, index, index, index, i32, i32) -> (i1)
       scf.yield %differs : i1
@@ -522,7 +525,7 @@ kernel.def export("llm_peer_receive") @llm_peer_receive(%rows: index) {
   %c16 = index.constant 16 : offset
   %second = index.constant 4096 : offset
   %row_bytes = index.constant 8192 : offset
-  %limit = index.constant 16777216 : index
+  %limit = index.constant 67108864 : index
   %zero32 = scalar.constant 0 : i32
   %one32 = scalar.constant 1 : i32
   %true = scalar.constant true : i1
