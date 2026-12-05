@@ -54,7 +54,8 @@ def ask(prompt):
     reply = json.loads(urllib.request.urlopen(request, timeout=1800).read())
     message = reply["choices"][0]["message"]
     return {"reasoning": message.get("reasoning_content") or "", "content": message.get("content") or "",
-            "prompt_tokens": reply.get("usage", {}).get("prompt_tokens")}
+            "prompt_tokens": reply.get("usage", {}).get("prompt_tokens"),
+            "completion_tokens": reply.get("usage", {}).get("completion_tokens")}
 
 
 def main():
