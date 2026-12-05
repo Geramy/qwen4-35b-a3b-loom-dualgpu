@@ -85719,7 +85719,7 @@ config.def @llm.logit_slots = 0 : index
 config.decl @loom.shards : %value: index where [range(%value, 1, 8)]
 config.decl @loom.shard : %value: index where [range(%value, 0, 7)]
 
-command.decl @llm_peer_plan() launch(%metadata: buffer, %digest_word: buffer)
+command.decl @llm_peer_plan() launch(%metadata: buffer, %digest_word: buffer, %own: buffer, %flags: buffer)
 
 command.decl @llm_peer_reduce(%half: index, %rows: index) launch(%partial: buffer, %own: buffer, %peer: buffer, %flags: buffer, %digest_word: buffer)
 
@@ -85940,7 +85940,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   %ring_bytes = index.constant 256 : offset
   %ring_digest = buffer.alloca<global> align(256) %ring_bytes : buffer
   scf.if %ring_sharded {
-    command.launch @llm_peer_plan(%metadata, %ring_digest) : (buffer, buffer)
+    command.launch @llm_peer_plan(%metadata, %ring_digest, %ring_own, %ring_flags) : (buffer, buffer, buffer, buffer)
   }
   %ring_even = index.constant 0 : index
   %ring_odd = index.constant 1 : index
@@ -103714,7 +103714,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   %ring_bytes = index.constant 256 : offset
   %ring_digest = buffer.alloca<global> align(256) %ring_bytes : buffer
   scf.if %ring_sharded {
-    command.launch @llm_peer_plan(%metadata, %ring_digest) : (buffer, buffer)
+    command.launch @llm_peer_plan(%metadata, %ring_digest, %ring_own, %ring_flags) : (buffer, buffer, buffer, buffer)
   }
   %ring_even = index.constant 0 : index
   %ring_odd = index.constant 1 : index
