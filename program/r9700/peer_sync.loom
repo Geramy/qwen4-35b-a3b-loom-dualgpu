@@ -870,14 +870,18 @@ kernel.def export("llm_head_combine") @llm_head_combine(%rows: index) {
       }
     }
   }
-  // Once the sticky fault is set, a greedy row's token spells this card's
-  // words 9..15 and 18..21 in hex, one character a stage (stage counter mod
-  // 96), then eight '/'.
+  // Once either card's sticky fault is set, a greedy row's token spells words
+  // 9..15 and 18..21 of slot 0 and then of slot 1 in hex, one character a
+  // stage (stage counter mod 184), then eight '/'.
   %w_sticky = index.constant 18 : index
-  %sticky_origin = func.call @llm_peer_slot(%flags, %shard, %w_sticky) : (buffer, index, index) -> (offset)
-  %sticky_slot = buffer.view %flags[%sticky_origin] : buffer -> view<1xi32>
-  %sticky = view.load %sticky_slot[0] : view<1xi32> -> i32
-  %broken = scalar.cmpi ne, %sticky, %zero32 : i32
+  %sticky_0_origin = func.call @llm_peer_slot(%flags, %c0, %w_sticky) : (buffer, index, index) -> (offset)
+  %sticky_1_origin = func.call @llm_peer_slot(%flags, %c1, %w_sticky) : (buffer, index, index) -> (offset)
+  %sticky_0_slot = buffer.view %flags[%sticky_0_origin] : buffer -> view<1xi32>
+  %sticky_1_slot = buffer.view %flags[%sticky_1_origin] : buffer -> view<1xi32>
+  %sticky_0 = view.load %sticky_0_slot[0] : view<1xi32> -> i32
+  %sticky_1 = view.load %sticky_1_slot[0] : view<1xi32> -> i32
+  %stickies = scalar.ori %sticky_0, %sticky_1 : i32
+  %broken = scalar.cmpi ne, %stickies, %zero32 : i32
   %true = scalar.constant true : i1
   %drawn = scalar.xori %sampled, %true : i1
   %greedy = scalar.andi %live, %drawn : i1
@@ -894,27 +898,37 @@ kernel.def export("llm_head_combine") @llm_head_combine(%rows: index) {
     %c15_32 = scalar.constant 15 : i32
     %c54_32 = scalar.constant 54 : i32
     %c88_32 = scalar.constant 88 : i32
-    %c96_32 = scalar.constant 96 : i32
+    %c176_32 = scalar.constant 176 : i32
+    %c184_32 = scalar.constant 184 : i32
     %slash = scalar.constant 14 : i32
     %huge = scalar.constant 3.0e38 : f32
     %huge_bits = scalar.bitcast %huge : f32 to i32
-    %slot_origin = func.call @llm_peer_slot(%flags, %shard, %c0) : (buffer, index, index) -> (offset)
-    %record = buffer.view %flags[%slot_origin] : buffer -> view<32xi32>
-    %count = view.load %record[24] : view<32xi32> -> i32
-    %cycles = scalar.divui %count, %c96_32 : i32
-    %cycled = scalar.muli %cycles, %c96_32 : i32
+    %own_origin = func.call @llm_peer_slot(%flags, %shard, %c0) : (buffer, index, index) -> (offset)
+    %own_record = buffer.view %flags[%own_origin] : buffer -> view<32xi32>
+    %count = view.load %own_record[24] : view<32xi32> -> i32
+    %cycles = scalar.divui %count, %c184_32 : i32
+    %cycled = scalar.muli %cycles, %c184_32 : i32
     %position = scalar.subi %count, %cycled : i32
-    %word_rank = scalar.divui %position, %c8_32 : i32
+    %in_digits = scalar.cmpi ult, %position, %c176_32 : i32
+    %second_card = scalar.cmpi uge, %position, %c88_32 : i32
+    %card_skip = scf.select %second_card, %c88_32, %zero32 : i32
+    %within = scalar.subi %position, %card_skip : i32
+    %word_rank = scalar.divui %within, %c8_32 : i32
     %ranked = scalar.muli %word_rank, %c8_32 : i32
-    %nibble = scalar.subi %position, %ranked : i32
+    %nibble = scalar.subi %within, %ranked : i32
     %late_word = scalar.cmpi uge, %word_rank, %c7_32 : i32
     %skip = scf.select %late_word, %c2_32, %zero32 : i32
     %ranked_word = scalar.addi %word_rank, %c9_32 : i32
     %word_raw = scalar.addi %ranked_word, %skip : i32
-    %in_digits = scalar.cmpi ult, %position, %c88_32 : i32
     %word_safe = scf.select %in_digits, %word_raw, %c9_32 : i32
     %word_bound = scalar.assume %word_safe [range(%word_safe, 9, 21)] : i32
     %word = index.cast %word_bound : i32 to index
+    %c1_32 = scalar.constant 1 : i32
+    %card_raw = scf.select %second_card, %c1_32, %zero32 : i32
+    %card_bound = scalar.assume %card_raw [range(%card_raw, 0, 1)] : i32
+    %card = index.cast %card_bound : i32 to index
+    %slot_origin = func.call @llm_peer_slot(%flags, %card, %c0) : (buffer, index, index) -> (offset)
+    %record = buffer.view %flags[%slot_origin] : buffer -> view<32xi32>
     %value = view.load %record[%word] : view<32xi32> -> i32
     %from_top = scalar.subi %c7_32, %nibble : i32
     %shift = scalar.muli %from_top, %c4_32 : i32
