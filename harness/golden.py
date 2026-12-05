@@ -84,4 +84,5 @@ def main():
     print("PASS" if ok else "FAIL")
 
 
-main()
+if __name__ == "__main__":
+    main()

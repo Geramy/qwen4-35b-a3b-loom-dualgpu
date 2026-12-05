@@ -62739,6 +62739,8 @@ kernel.def export("g_moe_dn_q4_k_q8_k512_r4") @g_moe_dn_q4_k_q8_k512_r4(%n: inde
   %g_r = index.rem %workitem, %cgroups : index
   %g = index.assume %g_r [range(%g_r, 0, 15)] : index
   %ok = index.cmp ult, %g, %cgroups : index
+  %slot_held = scalar.cmpi sge, %eid, %c0_i32 : i32
+  %ok_w = scalar.andi %ok, %slot_held : i1
   %h16_lead = index.cmp eq, %g, %c0 : index
   %h16_c2 = index.constant 2 : index
   %h16_w16 = scalar.constant 16 : i32
@@ -62772,7 +62774,7 @@ kernel.def export("g_moe_dn_q4_k_q8_k512_r4") @g_moe_dn_q4_k_q8_k512_r4(%n: inde
     %rb = index.assume %r [range(%r, 0, 3)] : index
     %o0 = index.add %ro, %ba : offset
     %o = index.add %o0, %e_off : offset
-    %wq0, %sc0, %mn0 = scf.if %ok -> (vector<32xi8>, f32, f32) {
+    %wq0, %sc0, %mn0 = scf.if %ok_w -> (vector<32xi8>, f32, f32) {
       %v, %a, %b = func.call @g_q4_k_icodes(%w, %o, %within) : (buffer, offset, index) -> (vector<32xi8>, f32, f32)
       scf.yield %v, %a, %b : vector<32xi8>, f32, f32
     } else {
@@ -62874,6 +62876,8 @@ kernel.def export("g_moe_gu_q4_k_q8_k2048_r4") @g_moe_gu_q4_k_q8_k2048_r4(%n: in
   %zero1i = vector.splati 0 : vector<1xi32>
   %row_base = index.mul %group_id, %rows_per : index
   %ok = index.cmp ult, %workitem, %cgroups : index
+  %slot_held = scalar.cmpi sge, %eid, %c0_i32 : i32
+  %ok_w = scalar.andi %ok, %slot_held : i1
   %g_last = index.constant 63 : index
   %g_c = index.min %workitem, %g_last : index
   %g = index.assume %g_c [range(%g_c, 0, 63)] : index
@@ -62903,7 +62907,7 @@ kernel.def export("g_moe_gu_q4_k_q8_k2048_r4") @g_moe_gu_q4_k_q8_k2048_r4(%n: in
     %rb = index.assume %r [range(%r, 0, 3)] : index
     %o0 = index.add %ro, %ba : offset
     %o = index.add %o0, %e_off : offset
-    %wq0, %sc0, %mn0 = scf.if %ok -> (vector<32xi8>, f32, f32) {
+    %wq0, %sc0, %mn0 = scf.if %ok_w -> (vector<32xi8>, f32, f32) {
       %v, %a, %b = func.call @g_q4_k_icodes(%w, %o, %within) : (buffer, offset, index) -> (vector<32xi8>, f32, f32)
       scf.yield %v, %a, %b : vector<32xi8>, f32, f32
     } else {
@@ -62943,7 +62947,7 @@ kernel.def export("g_moe_gu_q4_k_q8_k2048_r4") @g_moe_gu_q4_k_q8_k2048_r4(%n: in
     scf.if %first {
       view.store %s0, %pv[0, %wave, %rb] : f32, view<2x2x4xf32>
     }
-    %wq1, %sc1, %mn1 = scf.if %ok -> (vector<32xi8>, f32, f32) {
+    %wq1, %sc1, %mn1 = scf.if %ok_w -> (vector<32xi8>, f32, f32) {
       %v, %a, %b = func.call @g_q4_k_icodes(%w2, %o, %within) : (buffer, offset, index) -> (vector<32xi8>, f32, f32)
       scf.yield %v, %a, %b : vector<32xi8>, f32, f32
     } else {
@@ -63061,6 +63065,8 @@ kernel.def export("g_moe_dn_q6_k_q8_k512_r4") @g_moe_dn_q6_k_q8_k512_r4(%n: inde
   %g_r = index.rem %workitem, %cgroups : index
   %g = index.assume %g_r [range(%g_r, 0, 15)] : index
   %ok = index.cmp ult, %g, %cgroups : index
+  %slot_held = scalar.cmpi sge, %eid, %c0_i32 : i32
+  %ok_w = scalar.andi %ok, %slot_held : i1
   %h16_lead = index.cmp eq, %g, %c0 : index
   %h16_c2 = index.constant 2 : index
   %h16_w16 = scalar.constant 16 : i32
@@ -63094,7 +63100,7 @@ kernel.def export("g_moe_dn_q6_k_q8_k512_r4") @g_moe_dn_q6_k_q8_k512_r4(%n: inde
     %rb = index.assume %r [range(%r, 0, 3)] : index
     %o0 = index.add %ro, %ba : offset
     %o = index.add %o0, %e_off : offset
-    %wq0, %sc0, %mn0 = scf.if %ok -> (vector<32xi8>, f32, f32) {
+    %wq0, %sc0, %mn0 = scf.if %ok_w -> (vector<32xi8>, f32, f32) {
       %v, %a, %b = func.call @g_q6_k_icodes(%w, %o, %within) : (buffer, offset, index) -> (vector<32xi8>, f32, f32)
       scf.yield %v, %a, %b : vector<32xi8>, f32, f32
     } else {
@@ -63281,7 +63287,9 @@ kernel.def export("g_moe_bucket") @g_moe_bucket(%tokens: index) {
     %bounded = scalar.assume %clamped [range(%clamped, 0, 255)] : i32
     %e = index.cast %bounded : i32 to index
     %live32 = view.load %token_info[%t, 2] : view<[%tokens]x4xi32> -> i32
-    %live = scalar.cmpi ne, %live32, %c0_i32 : i32
+    %live_token = scalar.cmpi ne, %live32, %c0_i32 : i32
+    %held = scalar.cmpi sge, %id, %c0_i32 : i32
+    %live = scalar.andi %live_token, %held : i1
     scf.if %live {
       %old = view.atomic.rmw<addi> %c1_i32, %count_view[%e] {ordering = relaxed, scope = workgroup} : i32, view<256xi32> -> i32
     }
@@ -63343,7 +63351,9 @@ kernel.def export("g_moe_bucket") @g_moe_bucket(%tokens: index) {
     %bounded = scalar.assume %clamped [range(%clamped, 0, 255)] : i32
     %e = index.cast %bounded : i32 to index
     %live32p = view.load %token_info[%t, 2] : view<[%tokens]x4xi32> -> i32
-    %livep = scalar.cmpi ne, %live32p, %c0_i32 : i32
+    %livep_token = scalar.cmpi ne, %live32p, %c0_i32 : i32
+    %heldp = scalar.cmpi sge, %id, %c0_i32 : i32
+    %livep = scalar.andi %livep_token, %heldp : i1
     %ba = index.assume %a [lt(%a, %assignments)] : index
     scf.if %livep {
       %row32 = view.atomic.rmw<addi> %c1_i32, %cursor_view[%e] {ordering = relaxed, scope = workgroup} : i32, view<256xi32> -> i32

@@ -1,8 +1,9 @@
 // Expert-parallel MoE across the ring: card c holds experts [128c, 128c + 128)
 // of every layer 0-39 (package/weights_r9700.loom). After routing, each of a
-// token's 8 choices this card does not hold is pointed at local expert 0 with
-// weight 0, so it contributes exactly nothing; the shared expert is counted on
-// card 0 only. The MoE reduce then sums the two cards' partial outputs.
+// token's 8 choices this card does not hold becomes expert -1 with weight 0:
+// g_moe_bucket leaves it out of the grouped GEMM and the decode expert kernels
+// skip its weights, so each card computes only its own experts. The shared
+// expert is counted on card 0 only. The MoE reduce sums the two partials.
 
 config.decl @loom.shard : %value: index where [range(%value, 0, 7)]
 
@@ -33,7 +34,8 @@ kernel.def export("llm_moe_localize") @llm_moe_localize(%tokens: index) {
   %above = scalar.cmpi sge, %local, %zero_i : i32
   %below = scalar.cmpi slt, %local, %held : i32
   %owned = scalar.andi %above, %below : i1
-  %local_id = scf.select %owned, %local, %zero_i : i32
+  %none = scalar.constant -1 : i32
+  %local_id = scf.select %owned, %local, %none : i32
   %local_weight = scf.select %owned, %weight, %zero_f : f32
   view.store %local_id, %ids_view[%token, %choice] : i32, view<[%tokens]x8xi32>
   view.store %local_weight, %wts_view[%token, %choice] : f32, view<[%tokens]x8xf32>
