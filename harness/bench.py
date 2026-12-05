@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, statistics, sys, time, urllib.request, concurrent.futures as cf
+import json, os, statistics, sys, time, urllib.error, urllib.request, concurrent.futures as cf
 
 PORT = os.environ.get("PORT", "8000")
 MODEL = os.environ.get("MODEL", "bench")
@@ -32,7 +32,14 @@ def long_prompt(n_sentences, salt):
 
 
 res = {"label": LABEL, "port": PORT, "gen": GEN}
-chat("Say hi.", 8)
+for attempt in range(120):
+    try:
+        chat("Say hi.", 8)
+        break
+    except urllib.error.HTTPError as error:
+        if error.code != 503:
+            raise
+        time.sleep(5)
 
 CHECKS = [
     "What is 17 times 23? Reply with only the number.",
