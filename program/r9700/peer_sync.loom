@@ -549,9 +549,16 @@ kernel.def export("llm_peer_receive") @llm_peer_receive(%rows: index) {
   %high_at = index.add %low_at, %second : offset
   %low_view = buffer.view %own[%low_at] : buffer -> view<4xi32>
   %high_view = buffer.view %own[%high_at] : buffer -> view<4xi32>
+  %c4 = index.constant 4 : offset
+  %tag_word_at = index.add %low_at, %c4 : offset
+  %tag_word = buffer.view %own[%tag_word_at] : buffer -> view<1xi32>
   %polls, %low, %high, %landed = scf.while(%i = %c0 : index) -> (index, vector<4xi32>, vector<4xi32>, i1) {
+    // A GLC load bypasses GL0 but not GL1 on gfx11; only an acquire's
+    // invalidates let a repeated read see the peer's write.
+    %first_tag = view.atomic.load %tag_word[0] {ordering = acquire, scope = system} : view<1xi32> -> i32
     %a = vector.load<volatile> %low_view[%c0] {cache_scope = system, cache_temporal = bypass} : view<4xi32> -> vector<4xi32>
     %b = vector.load<volatile> %high_view[%c0] {cache_scope = system, cache_temporal = bypass} : view<4xi32> -> vector<4xi32>
+    %t_first = scalar.cmpi eq, %first_tag, %tag : i32
     %a1 = vector.extract %a[1] : vector<4xi32> -> i32
     %a3 = vector.extract %a[3] : vector<4xi32> -> i32
     %b1 = vector.extract %b[1] : vector<4xi32> -> i32
@@ -562,7 +569,8 @@ kernel.def export("llm_peer_receive") @llm_peer_receive(%rows: index) {
     %t_b3 = scalar.cmpi eq, %b3, %tag : i32
     %t_a = scalar.andi %t_a1, %t_a3 : i1
     %t_b = scalar.andi %t_b1, %t_b3 : i1
-    %ready = scalar.andi %t_a, %t_b : i1
+    %t_ab = scalar.andi %t_a, %t_b : i1
+    %ready = scalar.andi %t_ab, %t_first : i1
     %waiting = scalar.xori %ready, %true : i1
     %under = index.cmp ult, %i, %limit : index
     %allowed = scalar.andi %under, %patient : i1
@@ -579,9 +587,27 @@ kernel.def export("llm_peer_receive") @llm_peer_receive(%rows: index) {
   %expired = scalar.andi %missing, %patient : i1
   scf.if %expired {
     view.store %one32, %words[4] : i32, view<8xi32>
+    %w_polls = index.constant 9 : index
+    %w_where = index.constant 10 : index
+    %w_third = index.constant 14 : index
+    %w_fourth = index.constant 15 : index
+    %receive_mark = scalar.constant 184549376 : i32
+    %c256_32 = scalar.constant 256 : i32
+    %polls32 = index.cast %polls : index to i32
+    %row32 = index.cast %row : index to i32
+    %half32 = index.cast %half : index to i32
+    %row_bits = scalar.muli %row32, %c256_32 : i32
+    %marked = scalar.addi %receive_mark, %row_bits : i32
+    %where = scalar.addi %marked, %half32 : i32
     %seen = vector.extract %low[1] : vector<4xi32> -> i32
+    %seen_third = vector.extract %low[3] : vector<4xi32> -> i32
+    %seen_fourth = vector.extract %high[1] : vector<4xi32> -> i32
+    func.call @llm_peer_report(%flags, %shard, %w_polls, %polls32) : (buffer, index, index, i32)
+    func.call @llm_peer_report(%flags, %shard, %w_where, %where) : (buffer, index, index, i32)
     func.call @llm_peer_report(%flags, %shard, %w_seen, %seen) : (buffer, index, index, i32)
     func.call @llm_peer_report(%flags, %shard, %w_want, %tag) : (buffer, index, index, i32)
+    func.call @llm_peer_report(%flags, %shard, %w_third, %seen_third) : (buffer, index, index, i32)
+    func.call @llm_peer_report(%flags, %shard, %w_fourth, %seen_fourth) : (buffer, index, index, i32)
     func.call @llm_peer_report(%flags, %shard, %w_timeout, %one32) : (buffer, index, index, i32)
     func.call @llm_peer_fault(%flags, %shard, %code_expiry) : (buffer, index, i32)
   }
@@ -843,6 +869,65 @@ kernel.def export("llm_head_combine") @llm_head_combine(%rows: index) {
         view.store %value, %logit_view[%row, %column] : f32, view<[%rows]x248320xf32>
       }
     }
+  }
+  // Once the sticky fault is set, a greedy row's token spells this card's
+  // words 9..15 and 18..21 in hex, one character a stage (stage counter mod
+  // 96), then eight '/'.
+  %w_sticky = index.constant 18 : index
+  %sticky_origin = func.call @llm_peer_slot(%flags, %shard, %w_sticky) : (buffer, index, index) -> (offset)
+  %sticky_slot = buffer.view %flags[%sticky_origin] : buffer -> view<1xi32>
+  %sticky = view.load %sticky_slot[0] : view<1xi32> -> i32
+  %broken = scalar.cmpi ne, %sticky, %zero32 : i32
+  %true = scalar.constant true : i1
+  %drawn = scalar.xori %sampled, %true : i1
+  %greedy = scalar.andi %live, %drawn : i1
+  %first_lane = index.cmp eq, %lane, %c0 : index
+  %greedy_lead = scalar.andi %greedy, %first_lane : i1
+  %readout = scalar.andi %broken, %greedy_lead : i1
+  scf.if %readout {
+    %c7_32 = scalar.constant 7 : i32
+    %c8_32 = scalar.constant 8 : i32
+    %c9_32 = scalar.constant 9 : i32
+    %c2_32 = scalar.constant 2 : i32
+    %c4_32 = scalar.constant 4 : i32
+    %c10_32 = scalar.constant 10 : i32
+    %c15_32 = scalar.constant 15 : i32
+    %c54_32 = scalar.constant 54 : i32
+    %c88_32 = scalar.constant 88 : i32
+    %c96_32 = scalar.constant 96 : i32
+    %slash = scalar.constant 14 : i32
+    %huge = scalar.constant 3.0e38 : f32
+    %huge_bits = scalar.bitcast %huge : f32 to i32
+    %slot_origin = func.call @llm_peer_slot(%flags, %shard, %c0) : (buffer, index, index) -> (offset)
+    %record = buffer.view %flags[%slot_origin] : buffer -> view<32xi32>
+    %count = view.load %record[24] : view<32xi32> -> i32
+    %cycles = scalar.divui %count, %c96_32 : i32
+    %cycled = scalar.muli %cycles, %c96_32 : i32
+    %position = scalar.subi %count, %cycled : i32
+    %word_rank = scalar.divui %position, %c8_32 : i32
+    %ranked = scalar.muli %word_rank, %c8_32 : i32
+    %nibble = scalar.subi %position, %ranked : i32
+    %late_word = scalar.cmpi uge, %word_rank, %c7_32 : i32
+    %skip = scf.select %late_word, %c2_32, %zero32 : i32
+    %ranked_word = scalar.addi %word_rank, %c9_32 : i32
+    %word_raw = scalar.addi %ranked_word, %skip : i32
+    %in_digits = scalar.cmpi ult, %position, %c88_32 : i32
+    %word_safe = scf.select %in_digits, %word_raw, %c9_32 : i32
+    %word_bound = scalar.assume %word_safe [range(%word_safe, 9, 21)] : i32
+    %word = index.cast %word_bound : i32 to index
+    %value = view.load %record[%word] : view<32xi32> -> i32
+    %from_top = scalar.subi %c7_32, %nibble : i32
+    %shift = scalar.muli %from_top, %c4_32 : i32
+    %shifted = scalar.shrui %value, %shift : i32
+    %digit = scalar.andi %shifted, %c15_32 : i32
+    %decimal = scalar.cmpi ult, %digit, %c10_32 : i32
+    %numeral = scalar.addi %digit, %c15_32 : i32
+    %letter = scalar.addi %digit, %c54_32 : i32
+    %hex = scf.select %decimal, %numeral, %letter : i32
+    %token = scf.select %in_digits, %hex, %slash : i32
+    %forced = vector.from_elements %huge_bits, %token : vector<2xi32>
+    %forced_view = buffer.view %partials[%zero] : buffer -> view<[%rows]x1940x2xi32>
+    vector.store %forced, %forced_view[%row, %c0, %c0] : vector<2xi32>, view<[%rows]x1940x2xi32>
   }
   kernel.return
 }
