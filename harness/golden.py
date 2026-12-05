@@ -9,6 +9,8 @@ import concurrent.futures as cf
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.request
 
 PORT = os.environ.get("PORT", "8000")
@@ -51,7 +53,14 @@ def ask(prompt):
             "max_tokens": MAX_TOKENS, "temperature": 0}
     request = urllib.request.Request(f"http://127.0.0.1:{PORT}/v1/chat/completions",
                                      json.dumps(body).encode(), {"Content-Type": "application/json"})
-    reply = json.loads(urllib.request.urlopen(request, timeout=1800).read())
+    for attempt in range(120):
+        try:
+            reply = json.loads(urllib.request.urlopen(request, timeout=1800).read())
+            break
+        except urllib.error.HTTPError as error:
+            if error.code != 503 or attempt == 119:
+                raise
+            time.sleep(5)
     message = reply["choices"][0]["message"]
     return {"reasoning": message.get("reasoning_content") or "", "content": message.get("content") or "",
             "prompt_tokens": reply.get("usage", {}).get("prompt_tokens"),
