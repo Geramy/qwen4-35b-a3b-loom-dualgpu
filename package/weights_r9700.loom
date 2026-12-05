@@ -6,6 +6,14 @@ func.decl import("weights") @input(%source: i32, %key: buffer, %key_offset: i64,
 
 func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
 
+func.decl import("weights") @parameter(%source: i32, %key: buffer, %key_offset: i64, %key_length: i64) -> (buffer, i64)
+
+func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
+
+func.decl import("json") @parse_i64(%source: buffer, %offset: i64, %length: i64) -> (i64)
+
+func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
+
 func.decl import("prepare") @config_i64(%stage: i32, %key: buffer, %value: i64)
 
 global.rodata.def @root0 = bytes("6c6c6d5f707265705f62663136655f6633325f636f7079")
@@ -1568,7 +1576,7 @@ func.def @same(%key: buffer, %name: buffer) -> (i1) {
   func.return %result : i1
 }
 
-func.def public @prepare_weight(%key: buffer) -> (i64) {
+func.def @prepare_converted(%key: buffer) -> (i64) {
   %zero = scalar.constant 0 : i64
   %blocks_0 = scalar.constant 0 : i64
   %kind_0 = scalar.constant 0 : i64
@@ -9001,6 +9009,146 @@ func.def public @prepare_weight(%key: buffer) -> (i64) {
     scf.yield %prepared : i64
   } else {
     scf.yield %zero : i64
+  }
+  func.return %bytes : i64
+}
+
+func.def @member_is(%options: buffer, %offset: offset, %length: offset, %name: buffer) -> (i1) {
+  %name_length = buffer.length %name
+  %same_length = index.cmp eq, %length, %name_length : offset
+  %equal = scf.if %same_length -> (i1) {
+    %origin = index.constant 0 : offset
+    %order = buffer.compare %options[%offset], %name[%origin], %length
+    %c0 = scalar.constant 0 : i32
+    %matches = scalar.cmpi eq, %order, %c0 : i32
+    scf.yield %matches : i1
+  } else {
+    %false = scalar.constant false : i1
+    scf.yield %false : i1
+  }
+  func.return %equal : i1
+}
+
+// loom.shards and loom.shard from the deployment options; one card when absent.
+func.def @ring_identity(%options: buffer) -> (i64, i64) {
+  %c0_i64 = scalar.constant 0 : i64
+  %c1_i64 = scalar.constant 1 : i64
+  %options_bytes = buffer.length %options
+  %origin = index.constant 0 : offset
+  %present = index.cmp ne, %options_bytes, %origin : offset
+  %shards, %shard = scf.if %present -> (i64, i64) {
+    %fields, %type, %field_count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
+    %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
+    %number = scalar.constant 1 : i64
+    %shards_name = buffer.constant utf8("loom.shards") : buffer
+    %shard_name = buffer.constant utf8("loom.shard") : buffer
+    %bounded = scalar.assume %field_count [range(%field_count, 0, 2147483647)] : i64
+    %count = index.cast %bounded : i64 to index
+    %records = buffer.view %fields[%origin] : buffer -> view<[%count]x5xi64>
+    %read_shards, %read_shard = scf.for %i = [%c0 to %count step %c1](%n = %c1_i64 : i64, %k = %c0_i64 : i64) -> (i64, i64) {
+      %key_offset_w = view.load %records[%i, 0] : view<[%count]x5xi64> -> i64
+      %key_length_w = view.load %records[%i, 1] : view<[%count]x5xi64> -> i64
+      %value_offset = view.load %records[%i, 2] : view<[%count]x5xi64> -> i64
+      %value_length = view.load %records[%i, 3] : view<[%count]x5xi64> -> i64
+      %member_type = view.load %records[%i, 4] : view<[%count]x5xi64> -> i64
+      %key_offset_b = scalar.assume %key_offset_w [range(%key_offset_w, 0, 9223372036854775807)] : i64
+      %key_length_b = scalar.assume %key_length_w [range(%key_length_w, 0, 9223372036854775807)] : i64
+      %key_offset = index.cast %key_offset_b : i64 to offset
+      %key_length = index.cast %key_length_b : i64 to offset
+      %is_shards = func.call @member_is(%options, %key_offset, %key_length, %shards_name) : (buffer, offset, offset, buffer) -> (i1)
+      %is_shard = func.call @member_is(%options, %key_offset, %key_length, %shard_name) : (buffer, offset, offset, buffer) -> (i1)
+      %wanted = scalar.ori %is_shards, %is_shard : i1
+      %is_number = scalar.cmpi eq, %member_type, %number : i64
+      %usable = scalar.andi %wanted, %is_number : i1
+      %next_n, %next_k = scf.if %usable -> (i64, i64) {
+        %value = func.call @parse_i64(%options, %value_offset, %value_length) : (buffer, i64, i64) -> (i64)
+        %pick_n = scf.select %is_shards, %value, %n : i64
+        %pick_k = scf.select %is_shard, %value, %k : i64
+        scf.yield %pick_n, %pick_k : i64, i64
+      } else {
+        scf.yield %n, %k : i64, i64
+      }
+      scf.yield %next_n, %next_k : i64, i64
+    }
+    scf.yield %read_shards, %read_shard : i64, i64
+  } else {
+    scf.yield %c1_i64, %c0_i64 : i64, i64
+  }
+  func.return %shards, %shard : i64, i64
+}
+
+// Whether |key| ends with |suffix|.
+func.def @ends_with(%key: buffer, %suffix: buffer) -> (i1) {
+  %key_bytes = buffer.length %key
+  %suffix_bytes = buffer.length %suffix
+  %long_enough = index.cmp uge, %key_bytes, %suffix_bytes : offset
+  %result = scf.if %long_enough -> (i1) {
+    %start = index.sub %key_bytes, %suffix_bytes : offset
+    %o = index.constant 0 : offset
+    %order = buffer.compare %key[%start], %suffix[%o], %suffix_bytes
+    %z = scalar.constant 0 : i32
+    %same = scalar.cmpi eq, %order, %z : i32
+    scf.yield %same : i1
+  } else {
+    %no = scalar.constant false : i1
+    scf.yield %no : i1
+  }
+  func.return %result : i1
+}
+
+// Two cards hold half the experts of every target layer each: card c captures
+// experts [128c, 128c + 128) of blk.0-39 ffn_{gate,up,down}_exps as one range,
+// since the expert is the outermost dimension. The MTP layer (blk.40) stays
+// whole on both cards. Every other tensor follows the conversion policy.
+func.def public @prepare_weight(%key: buffer, %options: buffer) -> (i64) {
+  %zero = scalar.constant 0 : i64
+  %two = scalar.constant 2 : i64
+  %shards, %shard = func.call @ring_identity(%options) : (buffer) -> (i64, i64)
+  %sharded = scalar.cmpi eq, %shards, %two : i64
+  %gate_name = buffer.constant utf8(".ffn_gate_exps.weight") : buffer
+  %up_name = buffer.constant utf8(".ffn_up_exps.weight") : buffer
+  %down_name = buffer.constant utf8(".ffn_down_exps.weight") : buffer
+  %mtp_name = buffer.constant utf8("blk.40.") : buffer
+  %is_gate = func.call @ends_with(%key, %gate_name) : (buffer, buffer) -> (i1)
+  %is_up = func.call @ends_with(%key, %up_name) : (buffer, buffer) -> (i1)
+  %is_down = func.call @ends_with(%key, %down_name) : (buffer, buffer) -> (i1)
+  %gate_up = scalar.ori %is_gate, %is_up : i1
+  %expert = scalar.ori %gate_up, %is_down : i1
+  %key_bytes = buffer.length %key
+  %prefix_bytes = buffer.length %mtp_name
+  %o = index.constant 0 : offset
+  %has_prefix = index.cmp uge, %key_bytes, %prefix_bytes : offset
+  %is_mtp = scf.if %has_prefix -> (i1) {
+    %order = buffer.compare %key[%o], %mtp_name[%o], %prefix_bytes
+    %z = scalar.constant 0 : i32
+    %same = scalar.cmpi eq, %order, %z : i32
+    scf.yield %same : i1
+  } else {
+    %no = scalar.constant false : i1
+    scf.yield %no : i1
+  }
+  %true = scalar.constant true : i1
+  %target = scalar.xori %is_mtp, %true : i1
+  %target_expert = scalar.andi %expert, %target : i1
+  %slice = scalar.andi %target_expert, %sharded : i1
+  %bytes = scf.if %slice -> (i64) {
+    %source = scalar.constant 0 : i32
+    %key_length = index.cast %key_bytes : offset to i64
+    %metadata, %whole = func.call @parameter(%source, %key, %zero, %key_length) : (i32, buffer, i64, i64) -> (buffer, i64)
+    %half = scalar.divui %whole, %two : i64
+    %rest = scalar.remui %whole, %two : i64
+    %even = scalar.cmpi eq, %rest, %zero : i64
+    %even32 = scalar.extui %even : i1 to i32
+    %odd_error = buffer.constant utf8("an expert tensor does not divide into two halves of 128 experts") : buffer
+    func.call @require(%even32, %odd_error) : (i32, buffer)
+    %first = scalar.muli %shard, %half : i64
+    %alignment = scalar.constant 256 : i64
+    %captured = func.call @input(%source, %key, %zero, %key_length, %first, %half, %alignment) : (i32, buffer, i64, i64, i64, i64, i64) -> (i64)
+    scf.yield %half : i64
+  } else {
+    %converted = func.call @prepare_converted(%key) : (buffer) -> (i64)
+    scf.yield %converted : i64
   }
   func.return %bytes : i64
 }

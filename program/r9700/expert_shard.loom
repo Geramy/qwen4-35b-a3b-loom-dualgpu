@@ -1,0 +1,47 @@
+// Expert-parallel MoE across the ring: card c holds experts [128c, 128c + 128)
+// of every layer 0-39 (package/weights_r9700.loom). After routing, each of a
+// token's 8 choices this card does not hold is pointed at local expert 0 with
+// weight 0, so it contributes exactly nothing; the shared expert is counted on
+// card 0 only. The MoE reduce then sums the two cards' partial outputs.
+
+config.decl @loom.shard : %value: index where [range(%value, 0, 7)]
+
+kernel.def export("llm_moe_localize") @llm_moe_localize(%tokens: index) {
+  %c1 = index.constant 1 : index
+  %c8 = index.constant 8 : index
+  kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c8, %c1, %c1) : index
+} launch(%tokens_arg: index, %ids: buffer, %wts: buffer, %sg: buffer) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %token_id = kernel.workgroup.id<x> : index
+  %token = index.assume %token_id [lt(%token_id, %tokens)] : index
+  %choice_id = kernel.workitem.id<x> : index
+  %choice = index.assume %choice_id [range(%choice_id, 0, 7)] : index
+  %zero = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %zero_i = scalar.constant 0 : i32
+  %zero_f = scalar.constant 0.0 : f32
+  %held = scalar.constant 128 : i32
+  %shard = config.get @loom.shard : index
+  %shard32 = index.cast %shard : index to i32
+  %first = scalar.muli %shard32, %held : i32
+  %ids_view = buffer.view %ids[%zero] : buffer -> view<[%tokens]x8xi32>
+  %wts_view = buffer.view %wts[%zero] : buffer -> view<[%tokens]x8xf32>
+  %sg_view = buffer.view %sg[%zero] : buffer -> view<[%tokens]xf32>
+  %expert = view.load %ids_view[%token, %choice] : view<[%tokens]x8xi32> -> i32
+  %weight = view.load %wts_view[%token, %choice] : view<[%tokens]x8xf32> -> f32
+  %local = scalar.subi %expert, %first : i32
+  %above = scalar.cmpi sge, %local, %zero_i : i32
+  %below = scalar.cmpi slt, %local, %held : i32
+  %owned = scalar.andi %above, %below : i1
+  %local_id = scf.select %owned, %local, %zero_i : i32
+  %local_weight = scf.select %owned, %weight, %zero_f : f32
+  view.store %local_id, %ids_view[%token, %choice] : i32, view<[%tokens]x8xi32>
+  view.store %local_weight, %wts_view[%token, %choice] : f32, view<[%tokens]x8xf32>
+  %lead = index.cmp eq, %choice, %c0 : index
+  %not_first_card = index.cmp ne, %shard, %c0 : index
+  %drop_shared = scalar.andi %lead, %not_first_card : i1
+  scf.if %drop_shared {
+    view.store %zero_f, %sg_view[%token] : f32, view<[%tokens]xf32>
+  }
+  kernel.return
+}
