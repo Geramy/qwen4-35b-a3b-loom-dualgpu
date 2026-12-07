@@ -367,6 +367,53 @@ knob that is the same on gfx11 and gfx12 with no gating; cold-ring
 microbenchmarks use a working set larger than the 96 MiB cache; a sanitiser pass
 precedes timing; answers stay identical to the reference at every step.
 
+### Dispatches and barriers in a decode step
+
+Measured on s23 (step24, dispatch events): the decode advance runs 1,261
+dispatches and 1,260 barriers a card a step on two cards, 1,087 on one card;
+every dispatch is its own wave, and each barrier gap is 0.84-0.88 µs, 1.09 ms a
+step on two cards (0.94 ms on one). Host turnaround between epochs is 60 µs (c1)
+and 119-145 µs (c8), shard skew 47-50 µs and 96-118 µs: the step is GPU-bound.
+
+The waves come from the source, not the driver: a command program's lexical
+launches are serial, one wave each, and only siblings of `command.concurrent`
+share a wave (hrx `loom/src/loom/target/arch/cmd/README.md`, Scheduling). The
+program uses no `command.concurrent`. On gfx1100 a wave barrier is a
+`CS_PARTIAL_FLUSH` and an `ACQUIRE_MEM` with the shader-cache mask `0x103e0`, no
+L2 action (hrx `queue/pm4/barrier.c`, `barrier_test.cc` gfx11 rows).
+
+Decode launches per layer, t ≤ 4 (`program/r9700/llm.loom:87304-87691`, layer 2):
+
+| part | launches | dependencies |
+|---|---|---|
+| hyper-connection pre (twice a layer) | `g_hc_pp_post_q8_x16`, `g_mv_q4_0_k8192_*`, `g_hc_up_mix_q8` | serial |
+| GDN mixer (30 layers) | qkvz GEMV, `g_split_qkv_gate`, alpha GEMV, beta GEMV, `g_gdn_conv`, `_conv_commit`, `_qk_norm`, `_recurrence`, `_norm_gate`, `g_quant_q8`, `ssm_out` GEMV | alpha and beta read `h` only; `_conv_commit` and `_qk_norm` both follow `_conv` only |
+| attention mixer (10 layers) | q GEMV, `g_split_qgate_tp`, k GEMV, v GEMV, `g_qk_rope_store_tp`, split attention, `g_attention_combine`, `llm_attn_compact`, `g_quant_q8`, `attn_output` GEMV | q, k and v GEMVs read `h16q` only |
+| FFN | shared swiglu GEMV, `g_row_scale_f16`, shared down, `g_moe_shared_gate_f32`, `g_moe_route_logits`, `_route_select`, `g_moe_gu_*`, `g_quant_q8`, `g_moe_dn_*`, `g_moe_combine` | the shared chain, the shared gate and the routing chain are independent until `g_moe_combine` |
+| reduce (twice a layer, two cards) | `llm_peer_reduce`: send, receive | follows its producer |
+
+That is 31 launches a GDN layer and 30 an attention layer on two cards, 27 and 26
+on one: 1,230 and 1,070, plus 31 and 17 outside the layers, which accounts for
+the measured 1,261 and 1,087.
+
+Plan, cheapest first. Counts are derived from the inventory above, a card a step,
+two cards / one card; every phase is verified and measured before the next.
+
+| phase | change | dispatches | barriers |
+|---|---|---|---|
+| now | | 1,261 / 1,087 | 1,260 / 1,086 |
+| 1 | `command.concurrent` around independent launches, no kernel change: {qkvz, alpha, beta}, {`_conv_commit`, `_qk_norm`}, {q, k, v}, and the FFN as {shared swiglu, shared gate, route logits}, {row scale, route select}, {shared down, gate-up}, then quant, down, combine. −7 waves a GDN layer, −6 an attention layer | 1,261 / 1,087 | 990 / 816 |
+| 2 | folds into an existing kernel: alpha+beta one launch, `_conv_commit` into `_conv`, `g_quant_q8` into `_norm_gate`, `g_split_qkv_gate` into the qkvz GEMV epilogue, `g_split_qgate_tp` into the q GEMV, k+v one launch, quant into `llm_attn_compact`, row scale into the shared down, the shared gate into route logits, the expert quant into `g_moe_dn_*`'s prologue. −7 a GDN layer, −6 an attention layer | 991 / 817 | about 870 / 700 |
+| 3 | route logits + select in one launch (the uniform-branch form; s18's fold failed every request), `g_hc_pp_post_q8_x16` recomputed in the k8192 GEMV's prologue as `g_hc_up_mix_q8` recomputes the activation. −3 a layer | 871 / 697 | about 750 / 580 |
+| 4 | reduce folded into its neighbours: send into the producer's epilogue (`ssm_out`/`attn_output` GEMV, `g_moe_combine`), receive into the hyper-connection prologue. −4 a layer, two cards only | 711 / 697 | about 590 / 580 |
+
+Phase 1 needs one probe first: one layer's {qkvz, alpha, beta} under
+`command.concurrent`, checking in the dispatch events that the three command
+indices are consecutive (no barrier between them) and that prefill, whose
+branches have different dependencies, still matches the reference. Phase 4 is
+the only two-card-specific phase and changes the in-band word layout, so it
+comes last.
+
 ---
 
 ## Refuted
@@ -379,3 +426,7 @@ at 1/2/4/8 streams.
 | Routing the rdna3 GDN recurrence through the 8-way tiled per-token `g_gdn_recurrence` beats `g_gdn_chunk11` at 16 heads | slower: 212.1 ms over 144 launches against 111.5 ms over 140; prefill 7,269.9 against 7,945.6 pps |
 | The batched-decode cost of drafting is the verify spans | mostly not: drafting only while one row decodes (loom-serve `draft_rows`, branch `tp/adaptive-draft`) gave 256.1 / 242.0 / 394.3 / 542.8 against 253.6 / 241.1 / 389.6 / 534.9 drafting always; draft_depth 0 gives 244.1 / 402.5 / 561.7 at 2/4/8 |
 | The rest of that cost is the drafter's warm stage | no: skipping warm on steps that do not draft gave 246.0 / 231.7 / 380.7 / 537.4, flat to lower |
+| The streamed PLE path causes the c8 idle gap (step19, drafting off, rounds 1-3, c1 / c8) | no: removing it gave one card 142.3-143.9 / 446.2-470.8 against 139.1-139.8 / 475.5-477.8, two cards 156.9-157.0 / 594.0-651.9 against 155.9-160.8 / 654.0-661.2 |
+| Naming transfer scopes only on waves holding a fill or copy shortens each wave barrier (hrx patch, step24) | no change on gfx1100: the transfer edge promotes the cache action only where the command processor bypasses L2 (gfx12), and the DMA join is already dropped without a pending CP DMA, so the packets are the same; walls s23 186.7 / 735.8 against 185.6 / 736.6, one card 145.5 / 559.3 against 146.5 / 563.1 (c1 / c8) |
+| Host turnaround between epochs is the two-card idle gap (step24) | no: ready → next submit is 60 µs at c1 and 119-145 µs at c8, shard skew 47-50 µs and 96-118 µs, against submit → ready of 5,231 and 10,142 µs |
+| The fused hyper-connection chain costs time at c1 on two cards (step21: 161.2 against 164.1) | not in the kernels: device time 9.784 against 10.275 ms a token over both cards, launches 2,459 against 2,713 (step24) |
