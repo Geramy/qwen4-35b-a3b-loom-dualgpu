@@ -65152,11 +65152,11 @@ kernel.def export("g_gdn_norm_gate_q8") @g_gdn_norm_gate_q8(%tokens: index) {
   %live = scalar.cmpi ne, %live32, %c0_i32 : i32
   %raw_view = buffer.view %raw[%zero] : buffer -> view<[%tokens]x4096xf32>
   %z_view = buffer.view %z[%zero] : buffer -> view<[%tokens]x4096xf32>
-  %o_view = buffer.view %o[%zero] : buffer -> view<[%tokens]x2048xf32>
-  %q8_codes = buffer.view %oq[%zero] : buffer -> view<[%tokens]x64x32xi8>
-  %q8_mb = index.constant 2048 : offset
+  %o_view = buffer.view %o[%zero] : buffer -> view<[%tokens]x4096xf32>
+  %q8_codes = buffer.view %oq[%zero] : buffer -> view<[%tokens]x128x32xi8>
+  %q8_mb = index.constant 4096 : offset
   %q8_mo = index.scale %tokens, %q8_mb : index, offset -> offset
-  %q8_meta = buffer.view %oq[%q8_mo] : buffer -> view<[%tokens]x64x2xf32>
+  %q8_meta = buffer.view %oq[%q8_mo] : buffer -> view<[%tokens]x128x2xf32>
   %q8_127 = scalar.constant 127.0 : f32
   %q8_z1 = vector.splatf 0.0 : vector<1xf32>
   %q8_c0 = index.constant 0 : index
@@ -65206,14 +65206,6 @@ kernel.def export("g_gdn_norm_gate_q8") @g_gdn_norm_gate_q8(%tokens: index) {
     %own_key = index.rem %vh, %own_stride : index
     %own_half = index.div %own_key, %own_group : index
     %held_head = index.cmp eq, %own_half, %own_shard : index
-    %own_sixteen = index.constant 16 : index
-    %own_pair = index.div %vh, %own_sixteen : index
-    %own_slot = index.rem %vh, %own_group : index
-    %own_lh = index.madd %own_pair, %own_group, %own_slot : index
-    %own_width = index.constant 128 : index
-    %own_lbase = index.mul %own_lh, %own_width : index
-    %q8_lhg = index.mul %own_lh, %q8_c4 : index
-    %q8_lead_held = scalar.andi %q8_lead, %held_head : i1
     %live_held = scalar.andi %live, %held_head : i1
     %res0 = scf.select %live_held, %n0, %zero_f : f32
     %wd1 = view.load %w_view[%nd1] : view<128xf32> -> f32
@@ -65240,11 +65232,7 @@ kernel.def export("g_gdn_norm_gate_q8") @g_gdn_norm_gate_q8(%tokens: index) {
     %n3b = scalar.mulf %n3a, %wd3 : f32
     %n3 = scalar.mulf %n3b, %zg3 : f32
     %res3 = scf.select %live_held, %n3, %zero_f : f32
-    scf.if %held_head {
-      %lc0v = index.add %own_lbase, %nd0 : index
-      %lc0 = index.assume %lc0v [range(%lc0v, 0, 2047)] : index
-      view.store %res0, %o_view[%token, %lc0] : f32, view<[%tokens]x2048xf32>
-    }
+    view.store %res0, %o_view[%token, %nc0] : f32, view<[%tokens]x4096xf32>
     %q8a0 = scalar.absf %res0 : f32
     %q8m0 = kernel.subgroup.reduce<maxnumf> %q8a0 : f32
     %q8d0 = scalar.divf %q8m0, %q8_127 : f32
@@ -65257,24 +65245,18 @@ kernel.def export("g_gdn_norm_gate_q8") @g_gdn_norm_gate_q8(%tokens: index) {
     %q8rs0 = vector.select %q8nzv0, %q8rd0, %q8_z1 : vector<1xf32>
     %q8q0 = vector.fptosi %q8rs0 : vector<1xf32> to vector<1xi8>
     %q8gm0 = index.constant 0 : index
-    %q8gv0 = index.add %q8_lhg, %q8gm0 : index
-    %q8g0 = index.assume %q8gv0 [range(%q8gv0, 0, 63)] : index
-    scf.if %held_head {
-      vector.store %q8q0, %q8_codes[%token, %q8g0, %lane] : vector<1xi8>, view<[%tokens]x64x32xi8>
-    }
+    %q8gv0 = index.add %q8_hg, %q8gm0 : index
+    %q8g0 = index.assume %q8gv0 [range(%q8gv0, 0, 127)] : index
+    vector.store %q8q0, %q8_codes[%token, %q8g0, %lane] : vector<1xi8>, view<[%tokens]x128x32xi8>
     %q8r0 = vector.extract %q8rs0[%q8_c0] : vector<1xf32> -> f32
     %q8s0 = kernel.subgroup.reduce<addf> %q8r0 : f32
     %q8dh0 = scalar.fptrunc %q8d0 : f32 to f16
     %q8da0 = scalar.extf %q8dh0 : f16 to f32
-    scf.if %q8_lead_held {
+    scf.if %q8_lead {
       %q8mt0 = vector.from_elements %q8da0, %q8s0 : vector<2xf32>
-      vector.store %q8mt0, %q8_meta[%token, %q8g0, %q8_c0] : vector<2xf32>, view<[%tokens]x64x2xf32>
+      vector.store %q8mt0, %q8_meta[%token, %q8g0, %q8_c0] : vector<2xf32>, view<[%tokens]x128x2xf32>
     }
-    scf.if %held_head {
-      %lc1v = index.add %own_lbase, %nd1 : index
-      %lc1 = index.assume %lc1v [range(%lc1v, 0, 2047)] : index
-      view.store %res1, %o_view[%token, %lc1] : f32, view<[%tokens]x2048xf32>
-    }
+    view.store %res1, %o_view[%token, %nc1] : f32, view<[%tokens]x4096xf32>
     %q8a1 = scalar.absf %res1 : f32
     %q8m1 = kernel.subgroup.reduce<maxnumf> %q8a1 : f32
     %q8d1 = scalar.divf %q8m1, %q8_127 : f32
@@ -65287,24 +65269,18 @@ kernel.def export("g_gdn_norm_gate_q8") @g_gdn_norm_gate_q8(%tokens: index) {
     %q8rs1 = vector.select %q8nzv1, %q8rd1, %q8_z1 : vector<1xf32>
     %q8q1 = vector.fptosi %q8rs1 : vector<1xf32> to vector<1xi8>
     %q8gm1 = index.constant 1 : index
-    %q8gv1 = index.add %q8_lhg, %q8gm1 : index
-    %q8g1 = index.assume %q8gv1 [range(%q8gv1, 0, 63)] : index
-    scf.if %held_head {
-      vector.store %q8q1, %q8_codes[%token, %q8g1, %lane] : vector<1xi8>, view<[%tokens]x64x32xi8>
-    }
+    %q8gv1 = index.add %q8_hg, %q8gm1 : index
+    %q8g1 = index.assume %q8gv1 [range(%q8gv1, 0, 127)] : index
+    vector.store %q8q1, %q8_codes[%token, %q8g1, %lane] : vector<1xi8>, view<[%tokens]x128x32xi8>
     %q8r1 = vector.extract %q8rs1[%q8_c0] : vector<1xf32> -> f32
     %q8s1 = kernel.subgroup.reduce<addf> %q8r1 : f32
     %q8dh1 = scalar.fptrunc %q8d1 : f32 to f16
     %q8da1 = scalar.extf %q8dh1 : f16 to f32
-    scf.if %q8_lead_held {
+    scf.if %q8_lead {
       %q8mt1 = vector.from_elements %q8da1, %q8s1 : vector<2xf32>
-      vector.store %q8mt1, %q8_meta[%token, %q8g1, %q8_c0] : vector<2xf32>, view<[%tokens]x64x2xf32>
+      vector.store %q8mt1, %q8_meta[%token, %q8g1, %q8_c0] : vector<2xf32>, view<[%tokens]x128x2xf32>
     }
-    scf.if %held_head {
-      %lc2v = index.add %own_lbase, %nd2 : index
-      %lc2 = index.assume %lc2v [range(%lc2v, 0, 2047)] : index
-      view.store %res2, %o_view[%token, %lc2] : f32, view<[%tokens]x2048xf32>
-    }
+    view.store %res2, %o_view[%token, %nc2] : f32, view<[%tokens]x4096xf32>
     %q8a2 = scalar.absf %res2 : f32
     %q8m2 = kernel.subgroup.reduce<maxnumf> %q8a2 : f32
     %q8d2 = scalar.divf %q8m2, %q8_127 : f32
@@ -65317,24 +65293,18 @@ kernel.def export("g_gdn_norm_gate_q8") @g_gdn_norm_gate_q8(%tokens: index) {
     %q8rs2 = vector.select %q8nzv2, %q8rd2, %q8_z1 : vector<1xf32>
     %q8q2 = vector.fptosi %q8rs2 : vector<1xf32> to vector<1xi8>
     %q8gm2 = index.constant 2 : index
-    %q8gv2 = index.add %q8_lhg, %q8gm2 : index
-    %q8g2 = index.assume %q8gv2 [range(%q8gv2, 0, 63)] : index
-    scf.if %held_head {
-      vector.store %q8q2, %q8_codes[%token, %q8g2, %lane] : vector<1xi8>, view<[%tokens]x64x32xi8>
-    }
+    %q8gv2 = index.add %q8_hg, %q8gm2 : index
+    %q8g2 = index.assume %q8gv2 [range(%q8gv2, 0, 127)] : index
+    vector.store %q8q2, %q8_codes[%token, %q8g2, %lane] : vector<1xi8>, view<[%tokens]x128x32xi8>
     %q8r2 = vector.extract %q8rs2[%q8_c0] : vector<1xf32> -> f32
     %q8s2 = kernel.subgroup.reduce<addf> %q8r2 : f32
     %q8dh2 = scalar.fptrunc %q8d2 : f32 to f16
     %q8da2 = scalar.extf %q8dh2 : f16 to f32
-    scf.if %q8_lead_held {
+    scf.if %q8_lead {
       %q8mt2 = vector.from_elements %q8da2, %q8s2 : vector<2xf32>
-      vector.store %q8mt2, %q8_meta[%token, %q8g2, %q8_c0] : vector<2xf32>, view<[%tokens]x64x2xf32>
+      vector.store %q8mt2, %q8_meta[%token, %q8g2, %q8_c0] : vector<2xf32>, view<[%tokens]x128x2xf32>
     }
-    scf.if %held_head {
-      %lc3v = index.add %own_lbase, %nd3 : index
-      %lc3 = index.assume %lc3v [range(%lc3v, 0, 2047)] : index
-      view.store %res3, %o_view[%token, %lc3] : f32, view<[%tokens]x2048xf32>
-    }
+    view.store %res3, %o_view[%token, %nc3] : f32, view<[%tokens]x4096xf32>
     %q8a3 = scalar.absf %res3 : f32
     %q8m3 = kernel.subgroup.reduce<maxnumf> %q8a3 : f32
     %q8d3 = scalar.divf %q8m3, %q8_127 : f32
@@ -65347,18 +65317,16 @@ kernel.def export("g_gdn_norm_gate_q8") @g_gdn_norm_gate_q8(%tokens: index) {
     %q8rs3 = vector.select %q8nzv3, %q8rd3, %q8_z1 : vector<1xf32>
     %q8q3 = vector.fptosi %q8rs3 : vector<1xf32> to vector<1xi8>
     %q8gm3 = index.constant 3 : index
-    %q8gv3 = index.add %q8_lhg, %q8gm3 : index
-    %q8g3 = index.assume %q8gv3 [range(%q8gv3, 0, 63)] : index
-    scf.if %held_head {
-      vector.store %q8q3, %q8_codes[%token, %q8g3, %lane] : vector<1xi8>, view<[%tokens]x64x32xi8>
-    }
+    %q8gv3 = index.add %q8_hg, %q8gm3 : index
+    %q8g3 = index.assume %q8gv3 [range(%q8gv3, 0, 127)] : index
+    vector.store %q8q3, %q8_codes[%token, %q8g3, %lane] : vector<1xi8>, view<[%tokens]x128x32xi8>
     %q8r3 = vector.extract %q8rs3[%q8_c0] : vector<1xf32> -> f32
     %q8s3 = kernel.subgroup.reduce<addf> %q8r3 : f32
     %q8dh3 = scalar.fptrunc %q8d3 : f32 to f16
     %q8da3 = scalar.extf %q8dh3 : f16 to f32
-    scf.if %q8_lead_held {
+    scf.if %q8_lead {
       %q8mt3 = vector.from_elements %q8da3, %q8s3 : vector<2xf32>
-      vector.store %q8mt3, %q8_meta[%token, %q8g3, %q8_c0] : vector<2xf32>, view<[%tokens]x64x2xf32>
+      vector.store %q8mt3, %q8_meta[%token, %q8g3, %q8_c0] : vector<2xf32>, view<[%tokens]x128x2xf32>
     }
   kernel.return
 }
