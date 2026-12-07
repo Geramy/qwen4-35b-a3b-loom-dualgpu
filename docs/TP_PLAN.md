@@ -1,15 +1,12 @@
 # Two-card tensor-parallel plan for Qwen4-35B-A3B
 
 Analysis of the single-card program on the `upstream` branch and a plan to split
-it across two cards the way
-[inkling-2-mini-dualgpu](https://github.com/Geramy/inkling-2-mini-dualgpu) is
-split. Nothing here has been run. **Every byte count below is derived** from the
+it across two cards. Nothing here has been run. **Every byte count below is derived** from the
 tensor views the program declares (`command.parameter ... : view<N...>`) or from
 constants in the source; none is a measurement.
 
-Citations are `file:line` into this repository unless prefixed `inkling:`
-(Geramy/inkling-2-mini-dualgpu, branch `main`) or `hrx:` (hrx-system, branch
-`tp/ring-eviction-v10`).
+Citations are `file:line` into this repository unless prefixed `hrx:`
+(hrx-system, branch `tp/ring-eviction-v10`).
 
 ---
 
@@ -213,14 +210,14 @@ the same tiled mapping with halved constants.
 **81 exchanges per forward pass** of `@llm_advance` or `@llm_verify`; none in
 propose or warm. A one-row decode step pushes 80 × 8,192 = 655,360 B per card at
 f32 (327,680 B at bf16) plus 520 B; a T-token prefill epoch pushes T × 8,192 B per
-reduce point. Inkling makes 96 reduces per pass (`inkling:README.md`).
+reduce point.
 
 The head exchange is exact for every mode this sampler has: the global top 64 is
 contained in the union of each card's top 64, and the greedy maximum in the
 maximum of the two. Merging in `(value desc, index asc)` order reproduces the
 order `g_head_select` uses (`program/llm.loom:50821`), so the softmax, top-p cut
-and draw are the same arithmetic on both cards. Inkling needed a logit-slice
-gather for `top_p < 1`; this sampler does not.
+and draw are the same arithmetic on both cards; `top_p < 1` needs no
+logit-slice gather.
 
 ### What does not split cleanly
 
@@ -228,13 +225,12 @@ gather for `top_p < 1`; this sampler does not.
   mixing and every replicated part assume both cards hold the same residual bit for
   bit. The reduce must therefore be symmetric: f32 `a + b` is, and the bf16 form
   must sum each card's *own rounded* partial with the peer's
-  (`inkling:program/kernel/peer_sync.loom:549-559`).
+  (`llm_peer_accumulate`, `program/r9700/peer_sync.loom:320`).
 - **GDN value heads are tiled** (`program/llm.loom:52635`), so a card's value heads
   are two ranges. Handled by the 1024-row block cut above and local constants.
-- **Q6_K superblocks are 210 B**, not a multiple of 4, so the 4-byte
-  `inkling_weight_slice_rows` (`inkling:program/kernel/weight_slice.loom:45-53`)
-  cannot cut the 21 Q6_K `ffn_down_exps` / `ffn_down_shexp`. A 2-byte variant is
-  needed.
+- **Q6_K superblocks are 210 B**, not a multiple of 4, so a 4-byte row gather
+  cannot cut the 21 Q6_K `ffn_down_exps` / `ffn_down_shexp`; the column slice
+  gathers bytes (`g_weight_slice_rows`, `program/r9700/weight_slice.loom:18`).
 - **PLE table** (13.11 GiB) — stays on the host, as the r9700 programs already
   do. Each card runs the same request stage and reads the same rows from the same
   page-cached file, so no exchange and no VRAM beyond the card's row cache.
@@ -253,28 +249,28 @@ gather for `top_p < 1`; this sampler does not.
 
 ---
 
-## 3. What carries over from Inkling
+## 3. What the split adds
 
-| piece | Inkling | here |
-|---|---|---|
-| reduce protocol: gate, await, raise, digest agreement, sticky fault, NaN poison | `inkling:program/kernel/peer_sync.loom:122-426` | carries over; target `@device`, config keys renamed |
-| push copy / accumulate | `:429-587` | carries over with 2048 lanes; f32 first, then the symmetric bf16 |
-| plan digest | `:213-248` reads Inkling's span table | **rewrite** over this program's metadata records (16-B header + 40 B a span, `program/storage.loom:82-85`) |
-| reduce insertion, guarded on `loom.shards` | `inkling:program/dispatch/layer.loom:189`, `:225` | same pattern at 80 sites in each of `@llm_advance` and `@llm_verify`, after `:68092`-style `ssm_out`/`attn_output` launches and after each `g_moe_combine*` (`:68299`, `:68308`, …) |
-| head maxima / race exchange | `inkling:peer_sync.loom:636-1003` | **new**: candidate publish + merge in `g_head_select` (`program/llm.loom:50749`) and its verify call (`:101820`) |
-| `weight_slice` gather | `inkling:program/kernel/weight_slice.loom` | carries over for Q4_K column cuts (`attn_output`, `ssm_out`, Q4_K down); raise its 1 MiB config ranges; **new** 2-byte variant for Q6_K |
-| row-range residency | per-expert `@input` captures, `@declare_contiguous` (`inkling:package/weights.loom:220`, `:380-398`) | same for `attn_q/k/v`, GDN blocks, expert gate/up, `output.weight`; needs `@prepare_weight(%key, %options)` (`hrx:loom/src/loom/runtime/parameter/weights.c:427-435`); `package/weights.loom` today takes only `%key` and covers only the BF16 conversions |
-| per-card view extents | `view<[%n]xi8>` from stage config (`inkling:program/dispatch/hooks_experts.loom:205-207`) | every sliced `command.parameter` and the `@sel*` template signatures that spell static sizes (`program/llm.loom:67617`, …) |
-| shard identity parsing and checks | `inkling:program/prepare.loom:61-170` | **new** in `program/prepare.loom:79`, which ignores `%options` today |
-| exchange storage roots (published, adopted, flags; stubs at one shard) | `inkling:program/prepare.loom:527-625` | **new**; region = 2 × maximum epoch tokens × 8,192 B + 520 B × spans; flags = shards × 4096 |
-| control passing the roots | `inkling:program/lib/vendor/epoch.loom:434-440` | **new** in `program/control.loom`: `import("storage") @buffer`, advance `execute_6 → execute_9`, verify `execute_7 → execute_10` (the runner sizes `execute_N` to the widest stage, `hrx:loom/src/loom/runtime/program/module.c:440-455`) |
-| per-shard storage sizing | `inkling:program/storage.loom` takes `%shards` | **new** `%shards` argument to `@llm_storage` (`program/prepare.loom:311`, `program/control.loom:2799`); K/V 1024 → 512 B a plane position, page 16,384 → 8,192 B (`program/storage.loom:51`, `:191`), recurrent 66,158,848 → 33,227,008 B (`:41`); the shard count is carried for `@resize_state` in control-state bytes [0, 8), documented unused at `program/prepare.loom:76` |
-| deployment | `inkling:deploy/gfx1100/*.json`: `shards` 2, `ring_pool` fixed and `uncached`, separate `state_pool` | copy, preset `chat` |
-| new kernels | — | K=256 decode GEMV for Q4_K and Q6_K (from `g_mv_q{4,6}_k_k512_*`, `:28414-30229`, `:37538-39382`); K=256 expert down for decode (`g_moe_dn_q{4,6}_k_q8_k512_r4`, `:62746`, `:63068`) and prefill (`g_moe_gdn_q{4,6}_k_k512*`, `:9464-10247`, `:10983-12109`); local-head constants in the GDN kernels (`g_split_qkv_gate`, `g_gdn_conv`, `_conv_commit`, `_qk_norm`, `_recurrence`, `_recurrence_short`, `g_gdn_chunk11`, `_norm_gate*`, `_capture`, `_restore`) and attention kernels (`g_qk_rope_store*`, `g_attention_*`: 2 KV heads → 1, `program/llm.loom:49166`) |
+| piece | where |
+|---|---|
+| reduce protocol: gate, await, raise, digest agreement, sticky fault, NaN poison | `program/r9700/peer_sync.loom`, target `@device` |
+| push copy / accumulate | 2048 lanes; f32 first, then the symmetric bf16 |
+| plan digest | over this program's metadata records (16-B header + 40 B a span, `program/storage.loom:82-85`) |
+| reduce insertion, guarded on `loom.shards` | 80 sites in each of `@llm_advance` and `@llm_verify`, after `:68092`-style `ssm_out`/`attn_output` launches and after each `g_moe_combine*` (`:68299`, `:68308`, …) |
+| head exchange | candidate publish + merge in `g_head_select` (`program/llm.loom:50749`) and its verify call (`:101820`) |
+| `weight_slice` gather | Q4_K column cuts (`attn_output`, `ssm_out`, Q4_K down) and the byte-granular cut for Q6_K |
+| row-range residency | per-expert `@input` captures and contiguous declarations for `attn_q/k/v`, GDN blocks, expert gate/up, `output.weight`; needs `@prepare_weight(%key, %options)` (`hrx:loom/src/loom/runtime/parameter/weights.c:427-435`); `package/weights.loom` today takes only `%key` and covers only the BF16 conversions |
+| per-card view extents | `view<[%n]xi8>` from stage config for every sliced `command.parameter` and the `@sel*` template signatures that spell static sizes (`program/llm.loom:67617`, …) |
+| shard identity parsing and checks | `program/prepare.loom:79`, which ignores `%options` today |
+| exchange storage roots (published, adopted, flags; stubs at one shard) | region = 2 × maximum epoch tokens × 8,192 B + 520 B × spans; flags = shards × 4096 |
+| control passing the roots | `program/control.loom`: `import("storage") @buffer`, advance `execute_6 → execute_9`, verify `execute_7 → execute_10` (the runner sizes `execute_N` to the widest stage, `hrx:loom/src/loom/runtime/program/module.c:440-455`) |
+| per-shard storage sizing | `%shards` argument to `@llm_storage` (`program/prepare.loom:311`, `program/control.loom:2799`); K/V 1024 → 512 B a plane position, page 16,384 → 8,192 B (`program/storage.loom:51`, `:191`), recurrent 66,158,848 → 33,227,008 B (`:41`); the shard count is carried for `@resize_state` in control-state bytes [0, 8), documented unused at `program/prepare.loom:76` |
+| deployment | `shards` 2, `ring_pool` fixed and `uncached`, separate `state_pool`, preset `chat` |
+| new kernels | K=256 decode GEMV for Q4_K and Q6_K (from `g_mv_q{4,6}_k_k512_*`, `:28414-30229`, `:37538-39382`); K=256 expert down for decode (`g_moe_dn_q{4,6}_k_q8_k512_r4`, `:62746`, `:63068`) and prefill (`g_moe_gdn_q{4,6}_k_k512*`, `:9464-10247`, `:10983-12109`); local-head constants in the GDN kernels (`g_split_qkv_gate`, `g_gdn_conv`, `_conv_commit`, `_qk_norm`, `_recurrence`, `_recurrence_short`, `g_gdn_chunk11`, `_norm_gate*`, `_capture`, `_restore`) and attention kernels (`g_qk_rope_store*`, `g_attention_*`: 2 KV heads → 1, `program/llm.loom:49166`) |
 
-Inkling's `upstream` already carried a reduce stub and a `%shards` storage
-argument; this program carries neither, so shard identity, the exchange roots, control
-passing and per-shard storage are new work.
+The upstream program has no reduce stub and no `%shards` storage argument, so
+shard identity, the exchange roots, control passing and per-shard storage are new
+work.
 
 ---
 
@@ -328,10 +324,10 @@ the previous two-card step where the arithmetic is unchanged.
 
 | # | step | acceptance |
 |---|---|---|
-| 0 | **Harness.** Port Inkling's `distinct_probe.sh`, `check_out.py` and gate script. Add a golden recorder: greedy token ids for four prompts of distinct lengths chosen to reach t = 1, t ≤ 16, t ≥ 17 and t ≥ 256 epochs (about 30, 300, 1,500 and 5,000 tokens), thinking on and off. | scripts run against one card |
+| 0 | **Harness.** A distinct-prompt probe, an output checker and a gate script, and a golden recorder: greedy token ids for four prompts of distinct lengths chosen to reach t = 1, t ≤ 16, t ≥ 17 and t ≥ 256 epochs (about 30, 300, 1,500 and 5,000 tokens), thinking on and off. | scripts run against one card |
 | 1 | **Single-card W7900 baseline**, `chat-r9700` preset, fixed pool (throughput already measured by the coordinator, above). Record resident memory, the golden set twice serialized, spec on vs off, 4 concurrent vs serial, decode tok/s at 1/4/8 streams, prefill pps. | both golden runs identical; spec on = off; concurrent = serial; numbers stored with their run |
 | 2 | **Shard plumbing, compute replicated.** Parse and check `loom.shards`, `loom.shard`, `loom.sampling_decomposable` in `prepare.loom`; publish them to all four stages; declare the three exchange roots; pass them from `control.loom`; carry shards into `@llm_storage`; add `deploy/gfx1100`. Both cards run the whole model, no reduce. | one shard: golden bit-identical; two shards: both cards' text equals golden; per-card resident ≈ step 1 |
-| 3 | **Exchange proven on a throwaway branch.** Port `peer_sync.loom` (f32 payload, 2048 lanes, digest over this program's records); at all 80 sites each card publishes `0.5 · y` and sums. `0.5·y + 0.5·y = y` exactly, so the output must not move. | golden bit-identical at two shards, serial and 4 concurrent; no digest fault; negative control (drop the peer term) changes the output |
+| 3 | **Exchange proven on a throwaway branch.** Write `peer_sync.loom` (f32 payload, 2048 lanes, digest over this program's records); at all 80 sites each card publishes `0.5 · y` and sums. `0.5·y + 0.5·y = y` exactly, so the output must not move. | golden bit-identical at two shards, serial and 4 concurrent; no digest fault; negative control (drop the peer term) changes the output |
 | 4 | **Attention split** (10 layers): heads and KV head per card, `attn_output` columns, reduce at the 10 attention mixer sites only, residency sliced (rows by `@input`, columns by `weight_slice`), K/V planes 512 B. Existing K=2048 Q4_K kernels serve the half contraction. | golden-identical tokens; spec on = off; geometry reports 512 B a plane position; `harness/kvtest.py` at 32k passes; resident −0.072 GiB |
 | 5 | **MoE split** (40 layers): expert and shared channels, K=256 down kernels, reduce after every combine (40 sites), residency sliced incl. the 2-byte Q6_K slice. | as step 4; resident −9.118 GiB |
 | 6 | **GDN split** (30 layers): head blocks, local-constant kernels, reduce at the 30 GDN mixer sites, residency sliced, recurrent slot 33,227,008 B. | as step 4; spec on = off (exercises capture/restore); a pinned-prefix fork reproduces its parent; resident −0.310 GiB |
@@ -349,7 +345,7 @@ The target is two-card absolutes close to a roofline computed the way the packag
 card computes it (loom-roofline): decode = read bandwidth / bytes read per token
 (weights, the active 8 of 256 experts, K/V), prefill = peak FLOP/s / FLOPs per
 token, with per-card bytes after the split and the W7900's measured 734.6 GB/s
-read bandwidth (Inkling's `ceiling_memory`, 1 GiB working set).
+read bandwidth.
 
 Derived from the `@llm_advance` views of the r9700 programs, short context, no
 K/V and no PLE rows: one card reads 2,223.5 MB a token (ceiling 330 tok/s per
@@ -359,7 +355,7 @@ pass by 1 + acceptance × depth; acceptance is measured, never assumed. Each run
 reports decode at 1, 4 and 8 streams and prefill pps as a percentage of its
 roofline, beside the single-card 220.1 tok/s and 6,369 pps.
 
-Levers, in Inkling's order of evidence: push rather than pull (already the
+Levers: push rather than pull (already the
 protocol here), fewest gate round trips per reduce, the reduce push fused into
 the producing kernel (`g_moe_combine*`, the `ssm_out`/`attn_output` GEMV), the
 head split with a top-k exchange, and bf16 payload. Every numeric choice is a

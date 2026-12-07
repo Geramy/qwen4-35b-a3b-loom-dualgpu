@@ -1,0 +1,33 @@
+#!/bin/bash
+# usage: scripts/build_hrx.sh [DIR]
+# Clones hrx-system into DIR (default ./hrx-system), merges the pull-request
+# branches this program needs, and builds loom-serve and loom-router into DIR/out.
+set -euo pipefail
+
+DIR=${1:-hrx-system}
+REPO=${HRX_REPO:-https://github.com/Geramy/hrx-system.git}
+SERVE_BASE=loom-serve-kv-pools-parking
+SERVE_MERGE=(loom-serve-cancel-on-close)
+ROUTER=loom-router-cancel
+BAZEL=${BAZEL:-$(command -v bazelisk || command -v bazel || true)}
+[ -n "$BAZEL" ] || { echo "bazelisk not found; set BAZEL=/path/to/bazelisk" >&2; exit 1; }
+FLAGS=(--linkopt=-fuse-ld=lld --host_linkopt=-fuse-ld=lld)
+GIT=(git -c advice.detachedHead=false -c user.name=build -c user.email=build@localhost)
+
+[ -d "$DIR/.git" ] || git clone --filter=blob:none "$REPO" "$DIR"
+cd "$DIR"
+"${GIT[@]}" fetch origin "$SERVE_BASE" "${SERVE_MERGE[@]}" "$ROUTER"
+mkdir -p out
+
+"${GIT[@]}" checkout --detach "origin/$SERVE_BASE"
+for branch in "${SERVE_MERGE[@]}"; do
+  "${GIT[@]}" merge --no-edit "origin/$branch"
+done
+"$BAZEL" build "${FLAGS[@]}" //loom/src/loom/tools/loom-serve:loom-serve
+cp -fL bazel-bin/loom/src/loom/tools/loom-serve/loom-serve out/
+
+"${GIT[@]}" checkout --detach "origin/$ROUTER"
+"$BAZEL" build "${FLAGS[@]}" //loom/src/loom/tools/loom-router:loom-router
+cp -fL bazel-bin/loom/src/loom/tools/loom-router/loom-router out/
+
+echo "built $(pwd)/out/loom-serve and $(pwd)/out/loom-router"

@@ -1,5 +1,4 @@
-// Cross-card reduce of a sublayer's 2048-wide output, after
-// inkling-2-mini-dualgpu program/kernel/peer_sync.loom.
+// Cross-card reduce of a sublayer's 2048-wide output.
 //
 // Storage ordinal 0 is this card's region, which the peer writes into; ordinal
 // 1 is the peer's region, which this card writes into; ordinal 2 is the

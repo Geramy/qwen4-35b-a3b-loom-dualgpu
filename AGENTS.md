@@ -1,10 +1,8 @@
 # Start here
 
 This repository splits the Qwen4-35B-A3B Loom program across two AMD GPUs
-(tensor parallel), served by `loom-serve` from hrx-system. It follows the
-approach of [inkling-2-mini-dualgpu](https://github.com/Geramy/inkling-2-mini-dualgpu):
-read that repository's `program/kernel/peer_sync.loom`, `program/kernel/weight_slice.loom`
-and its `docs/` before changing anything here.
+(tensor parallel), served by `loom-serve` from hrx-system. Read
+`docs/TP_PLAN.md` before changing anything here.
 
 ```
 program/   the program — THE SOURCE OF RECORD (llm.loom is the forward pass)
@@ -17,19 +15,15 @@ docs/      notes and measurements
 The unmodified single-card package is on the `upstream` branch:
 `git diff upstream main -- program`.
 
-The package comes from
-[loom-fun/Qwen-Qwen4-35B-A3B-loom](https://huggingface.co/loom-fun/Qwen-Qwen4-35B-A3B-loom)
-at revision `e34c293c342087b38a2d00282e0b578acd8e9413`. Its weights are the GGUF
-checkpoint named in `package/model.json.lock` (36 GB Q4_K_M, an MTP draft and a
-vision projector); they are not stored in git.
+The weights are the GGUF checkpoint named in `package/model.json.lock` (36 GB
+Q4_K_M, an MTP draft and a vision projector); they are not stored in git.
 
 ## Serving stack
 
-Build `loom-serve` and `loom-router` from the hrx-system pull request branches
-listed in the Inkling repository's README (top of stack:
-`loom-serve-kv-pools-parking` on `Geramy/hrx-system`). Those carry the ring
+`scripts/build_hrx.sh` builds `loom-serve` and `loom-router` from the
+hrx-system pull request branches listed in `README.md`. Those carry the ring
 (`loom.shards`, `loom.shard`, `loom.sampling_decomposable`), separate model and
-K/V pools, K/V parking to RAM and disk, and the router.
+K/V pools, K/V parking to RAM and disk, cancel on disconnect, and the router.
 
 ## Rules that are not negotiable
 
