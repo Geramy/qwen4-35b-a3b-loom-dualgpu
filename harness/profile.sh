@@ -37,6 +37,7 @@ if [ "${EPOCHS:-0}" = 1 ]; then
 fi
 PORT=$PORT PROMPT=${PROMPT:-3} N=${N:-2} CONC=${CONC:-1} GEN=${GEN:-16} python3 -I "$H/profile_requests.py"
 if [ -n "$EP" ]; then touch "$D/epochs.stop"; wait $EP; cat "$D/epochs.txt"; fi
+python3 -I -c 'import sys,urllib.request;print(urllib.request.urlopen(sys.argv[1],timeout=20).read().decode())' "http://127.0.0.1:$PORT/v1/status" > "$D/status.json" 2>&1
 for path in metrics logz; do python3 -I -c 'import sys,urllib.request;print(urllib.request.urlopen(sys.argv[1],timeout=20).read().decode())' "http://127.0.0.1:$PORT/$path" 2>/dev/null | grep -iE 'draft|accepted|proposed' | head -20 | sed "s/^/$path: /"; done
 kill -INT $SP; wait $SP 2>/dev/null
 grep -vE '^\s+0x' "$D/server.log" | tail -${TAIL:-120}
