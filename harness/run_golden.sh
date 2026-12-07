@@ -16,6 +16,7 @@ python3 -I "$H/mkcfg.py" "$D" "$PKG" "$GPUS"
 ARGS="--devices=$D/devices.json"; for f in "$D"/deploy-s*.json; do ARGS="$ARGS --model=$f"; done
 "$BIN" $ARGS --listen=127.0.0.1:$PORT > "$D/server.log" 2>&1 < /dev/null &
 SP=$!
+echo $SP > "$D/server.pid"
 for i in $(seq 1 600); do
   grep -q '"event":"ready"' "$D/server.log" 2>/dev/null && break
   kill -0 $SP 2>/dev/null || { echo "server died: $(grep -vE '^\s+0x' "$D/server.log" | tail -5)"; exit 1; }
