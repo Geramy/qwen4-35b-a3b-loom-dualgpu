@@ -86207,6 +86207,8 @@ command.decl @llm_peer_plan() launch(%metadata: buffer, %digest_word: buffer, %o
 
 command.decl @llm_peer_reduce(%half: index, %rows: index) launch(%partial: buffer, %own: buffer, %peer: buffer, %flags: buffer, %digest_word: buffer)
 
+command.decl @llm_moe_combine_reduce(%half: index, %rows: index) launch(%ys: buffer, %wts: buffer, %sg: buffer, %y: buffer, %own: buffer, %peer: buffer, %flags: buffer, %digest_word: buffer)
+
 command.decl @llm_peer_head(%rows: index) launch(%metadata: buffer, %logits: buffer, %partials: buffer, %own: buffer, %peer: buffer, %flags: buffer, %digest_word: buffer)
 
 config.decl @llm.context : %value: index where [range(%value, 16, 262144)]
@@ -86855,11 +86857,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 1 PLE (Per-Layer N-gram Embedding)
   kernel.launch @g_hc_post_pin_x16[%t](%t, %y, %injB, %x16) : [index](index, buffer, buffer, buffer)
@@ -87345,11 +87351,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 2 hyper-connection (attention)
   %hca_2_norm = command.parameter %weights, "blk.2.hc_attn_norm.weight" : view<8192xf32>
@@ -87758,11 +87768,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 3 hyper-connection (attention)
   %hca_3_norm = command.parameter %weights, "blk.3.hc_attn_norm.weight" : view<8192xf32>
@@ -88201,11 +88215,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 4 hyper-connection (attention)
   %hca_4_norm = command.parameter %weights, "blk.4.hc_attn_norm.weight" : view<8192xf32>
@@ -88614,11 +88632,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 5 hyper-connection (attention)
   %hca_5_norm = command.parameter %weights, "blk.5.hc_attn_norm.weight" : view<8192xf32>
@@ -89027,11 +89049,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 6 hyper-connection (attention)
   %hca_6_norm = command.parameter %weights, "blk.6.hc_attn_norm.weight" : view<8192xf32>
@@ -89440,11 +89466,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 7 hyper-connection (attention)
   %hca_7_norm = command.parameter %weights, "blk.7.hc_attn_norm.weight" : view<8192xf32>
@@ -89883,11 +89913,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 8 hyper-connection (attention)
   %hca_8_norm = command.parameter %weights, "blk.8.hc_attn_norm.weight" : view<8192xf32>
@@ -90296,11 +90330,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 9 hyper-connection (attention)
   %hca_9_norm = command.parameter %weights, "blk.9.hc_attn_norm.weight" : view<8192xf32>
@@ -90709,11 +90747,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 10 hyper-connection (attention)
   %hca_10_norm = command.parameter %weights, "blk.10.hc_attn_norm.weight" : view<8192xf32>
@@ -91122,11 +91164,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 11 hyper-connection (attention)
   %hca_11_norm = command.parameter %weights, "blk.11.hc_attn_norm.weight" : view<8192xf32>
@@ -91565,11 +91611,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 12 hyper-connection (attention)
   %hca_12_norm = command.parameter %weights, "blk.12.hc_attn_norm.weight" : view<8192xf32>
@@ -91978,11 +92028,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 13 hyper-connection (attention)
   %hca_13_norm = command.parameter %weights, "blk.13.hc_attn_norm.weight" : view<8192xf32>
@@ -92391,11 +92445,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 14 hyper-connection (attention)
   %hca_14_norm = command.parameter %weights, "blk.14.hc_attn_norm.weight" : view<8192xf32>
@@ -92804,11 +92862,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 15 hyper-connection (attention)
   %hca_15_norm = command.parameter %weights, "blk.15.hc_attn_norm.weight" : view<8192xf32>
@@ -93247,11 +93309,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 16 hyper-connection (attention)
   %hca_16_norm = command.parameter %weights, "blk.16.hc_attn_norm.weight" : view<8192xf32>
@@ -93660,11 +93726,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 17 hyper-connection (attention)
   %hca_17_norm = command.parameter %weights, "blk.17.hc_attn_norm.weight" : view<8192xf32>
@@ -94073,11 +94143,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 18 hyper-connection (attention)
   %hca_18_norm = command.parameter %weights, "blk.18.hc_attn_norm.weight" : view<8192xf32>
@@ -94486,11 +94560,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 19 hyper-connection (attention)
   %hca_19_norm = command.parameter %weights, "blk.19.hc_attn_norm.weight" : view<8192xf32>
@@ -94929,11 +95007,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 20 hyper-connection (attention)
   %hca_20_norm = command.parameter %weights, "blk.20.hc_attn_norm.weight" : view<8192xf32>
@@ -95342,11 +95424,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 21 hyper-connection (attention)
   %hca_21_norm = command.parameter %weights, "blk.21.hc_attn_norm.weight" : view<8192xf32>
@@ -95755,11 +95841,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 22 hyper-connection (attention)
   %hca_22_norm = command.parameter %weights, "blk.22.hc_attn_norm.weight" : view<8192xf32>
@@ -96168,11 +96258,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 23 hyper-connection (attention)
   %hca_23_norm = command.parameter %weights, "blk.23.hc_attn_norm.weight" : view<8192xf32>
@@ -96611,11 +96705,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 24 hyper-connection (attention)
   %hca_24_norm = command.parameter %weights, "blk.24.hc_attn_norm.weight" : view<8192xf32>
@@ -97024,11 +97122,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 25 hyper-connection (attention)
   %hca_25_norm = command.parameter %weights, "blk.25.hc_attn_norm.weight" : view<8192xf32>
@@ -97437,11 +97539,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 26 hyper-connection (attention)
   %hca_26_norm = command.parameter %weights, "blk.26.hc_attn_norm.weight" : view<8192xf32>
@@ -97850,11 +97956,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 27 hyper-connection (attention)
   %hca_27_norm = command.parameter %weights, "blk.27.hc_attn_norm.weight" : view<8192xf32>
@@ -98293,11 +98403,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 28 hyper-connection (attention)
   %hca_28_norm = command.parameter %weights, "blk.28.hc_attn_norm.weight" : view<8192xf32>
@@ -98706,11 +98820,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 29 hyper-connection (attention)
   %hca_29_norm = command.parameter %weights, "blk.29.hc_attn_norm.weight" : view<8192xf32>
@@ -99119,11 +99237,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 30 hyper-connection (attention)
   %hca_30_norm = command.parameter %weights, "blk.30.hc_attn_norm.weight" : view<8192xf32>
@@ -99532,11 +99654,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 31 hyper-connection (attention)
   %hca_31_norm = command.parameter %weights, "blk.31.hc_attn_norm.weight" : view<8192xf32>
@@ -99975,11 +100101,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 32 hyper-connection (attention)
   %hca_32_norm = command.parameter %weights, "blk.32.hc_attn_norm.weight" : view<8192xf32>
@@ -100388,11 +100518,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 33 hyper-connection (attention)
   %hca_33_norm = command.parameter %weights, "blk.33.hc_attn_norm.weight" : view<8192xf32>
@@ -100801,11 +100935,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 34 hyper-connection (attention)
   %hca_34_norm = command.parameter %weights, "blk.34.hc_attn_norm.weight" : view<8192xf32>
@@ -101214,11 +101352,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 35 hyper-connection (attention)
   %hca_35_norm = command.parameter %weights, "blk.35.hc_attn_norm.weight" : view<8192xf32>
@@ -101657,11 +101799,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 36 hyper-connection (attention)
   %hca_36_norm = command.parameter %weights, "blk.36.hc_attn_norm.weight" : view<8192xf32>
@@ -102070,11 +102216,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 37 hyper-connection (attention)
   %hca_37_norm = command.parameter %weights, "blk.37.hc_attn_norm.weight" : view<8192xf32>
@@ -102483,11 +102633,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 38 hyper-connection (attention)
   %hca_38_norm = command.parameter %weights, "blk.38.hc_attn_norm.weight" : view<8192xf32>
@@ -102896,11 +103050,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 39 hyper-connection (attention)
   %hca_39_norm = command.parameter %weights, "blk.39.hc_attn_norm.weight" : view<8192xf32>
@@ -103339,11 +103497,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted_lv[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y, %info) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- final hyper-connection mixer
   %hco_norm = command.parameter %weights, "output_hc_norm.weight" : view<8192xf32>
@@ -104085,11 +104247,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 1 PLE (Per-Layer N-gram Embedding)
   kernel.launch @g_hc_post_pin_x16[%t](%t, %y, %injB, %x16) : [index](index, buffer, buffer, buffer)
@@ -104552,11 +104718,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 2 hyper-connection (attention)
   %hca_2_norm = command.parameter %weights, "blk.2.hc_attn_norm.weight" : view<8192xf32>
@@ -104943,11 +105113,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 3 hyper-connection (attention)
   %hca_3_norm = command.parameter %weights, "blk.3.hc_attn_norm.weight" : view<8192xf32>
@@ -105358,11 +105532,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 4 hyper-connection (attention)
   %hca_4_norm = command.parameter %weights, "blk.4.hc_attn_norm.weight" : view<8192xf32>
@@ -105749,11 +105927,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 5 hyper-connection (attention)
   %hca_5_norm = command.parameter %weights, "blk.5.hc_attn_norm.weight" : view<8192xf32>
@@ -106140,11 +106322,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 6 hyper-connection (attention)
   %hca_6_norm = command.parameter %weights, "blk.6.hc_attn_norm.weight" : view<8192xf32>
@@ -106531,11 +106717,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 7 hyper-connection (attention)
   %hca_7_norm = command.parameter %weights, "blk.7.hc_attn_norm.weight" : view<8192xf32>
@@ -106946,11 +107136,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 8 hyper-connection (attention)
   %hca_8_norm = command.parameter %weights, "blk.8.hc_attn_norm.weight" : view<8192xf32>
@@ -107337,11 +107531,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 9 hyper-connection (attention)
   %hca_9_norm = command.parameter %weights, "blk.9.hc_attn_norm.weight" : view<8192xf32>
@@ -107728,11 +107926,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 10 hyper-connection (attention)
   %hca_10_norm = command.parameter %weights, "blk.10.hc_attn_norm.weight" : view<8192xf32>
@@ -108119,11 +108321,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 11 hyper-connection (attention)
   %hca_11_norm = command.parameter %weights, "blk.11.hc_attn_norm.weight" : view<8192xf32>
@@ -108534,11 +108740,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 12 hyper-connection (attention)
   %hca_12_norm = command.parameter %weights, "blk.12.hc_attn_norm.weight" : view<8192xf32>
@@ -108925,11 +109135,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 13 hyper-connection (attention)
   %hca_13_norm = command.parameter %weights, "blk.13.hc_attn_norm.weight" : view<8192xf32>
@@ -109316,11 +109530,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 14 hyper-connection (attention)
   %hca_14_norm = command.parameter %weights, "blk.14.hc_attn_norm.weight" : view<8192xf32>
@@ -109707,11 +109925,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 15 hyper-connection (attention)
   %hca_15_norm = command.parameter %weights, "blk.15.hc_attn_norm.weight" : view<8192xf32>
@@ -110122,11 +110344,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 16 hyper-connection (attention)
   %hca_16_norm = command.parameter %weights, "blk.16.hc_attn_norm.weight" : view<8192xf32>
@@ -110513,11 +110739,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 17 hyper-connection (attention)
   %hca_17_norm = command.parameter %weights, "blk.17.hc_attn_norm.weight" : view<8192xf32>
@@ -110904,11 +111134,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 18 hyper-connection (attention)
   %hca_18_norm = command.parameter %weights, "blk.18.hc_attn_norm.weight" : view<8192xf32>
@@ -111295,11 +111529,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 19 hyper-connection (attention)
   %hca_19_norm = command.parameter %weights, "blk.19.hc_attn_norm.weight" : view<8192xf32>
@@ -111710,11 +111948,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 20 hyper-connection (attention)
   %hca_20_norm = command.parameter %weights, "blk.20.hc_attn_norm.weight" : view<8192xf32>
@@ -112101,11 +112343,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 21 hyper-connection (attention)
   %hca_21_norm = command.parameter %weights, "blk.21.hc_attn_norm.weight" : view<8192xf32>
@@ -112492,11 +112738,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 22 hyper-connection (attention)
   %hca_22_norm = command.parameter %weights, "blk.22.hc_attn_norm.weight" : view<8192xf32>
@@ -112883,11 +113133,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 23 hyper-connection (attention)
   %hca_23_norm = command.parameter %weights, "blk.23.hc_attn_norm.weight" : view<8192xf32>
@@ -113298,11 +113552,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 24 hyper-connection (attention)
   %hca_24_norm = command.parameter %weights, "blk.24.hc_attn_norm.weight" : view<8192xf32>
@@ -113689,11 +113947,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 25 hyper-connection (attention)
   %hca_25_norm = command.parameter %weights, "blk.25.hc_attn_norm.weight" : view<8192xf32>
@@ -114080,11 +114342,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 26 hyper-connection (attention)
   %hca_26_norm = command.parameter %weights, "blk.26.hc_attn_norm.weight" : view<8192xf32>
@@ -114471,11 +114737,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 27 hyper-connection (attention)
   %hca_27_norm = command.parameter %weights, "blk.27.hc_attn_norm.weight" : view<8192xf32>
@@ -114886,11 +115156,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 28 hyper-connection (attention)
   %hca_28_norm = command.parameter %weights, "blk.28.hc_attn_norm.weight" : view<8192xf32>
@@ -115277,11 +115551,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 29 hyper-connection (attention)
   %hca_29_norm = command.parameter %weights, "blk.29.hc_attn_norm.weight" : view<8192xf32>
@@ -115668,11 +115946,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 30 hyper-connection (attention)
   %hca_30_norm = command.parameter %weights, "blk.30.hc_attn_norm.weight" : view<8192xf32>
@@ -116059,11 +116341,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 31 hyper-connection (attention)
   %hca_31_norm = command.parameter %weights, "blk.31.hc_attn_norm.weight" : view<8192xf32>
@@ -116474,11 +116760,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 32 hyper-connection (attention)
   %hca_32_norm = command.parameter %weights, "blk.32.hc_attn_norm.weight" : view<8192xf32>
@@ -116865,11 +117155,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 33 hyper-connection (attention)
   %hca_33_norm = command.parameter %weights, "blk.33.hc_attn_norm.weight" : view<8192xf32>
@@ -117256,11 +117550,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 34 hyper-connection (attention)
   %hca_34_norm = command.parameter %weights, "blk.34.hc_attn_norm.weight" : view<8192xf32>
@@ -117647,11 +117945,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 35 hyper-connection (attention)
   %hca_35_norm = command.parameter %weights, "blk.35.hc_attn_norm.weight" : view<8192xf32>
@@ -118062,11 +118364,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 36 hyper-connection (attention)
   %hca_36_norm = command.parameter %weights, "blk.36.hc_attn_norm.weight" : view<8192xf32>
@@ -118453,11 +118759,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 37 hyper-connection (attention)
   %hca_37_norm = command.parameter %weights, "blk.37.hc_attn_norm.weight" : view<8192xf32>
@@ -118844,11 +119154,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 38 hyper-connection (attention)
   %hca_38_norm = command.parameter %weights, "blk.38.hc_attn_norm.weight" : view<8192xf32>
@@ -119235,11 +119549,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- layer 39 hyper-connection (attention)
   %hca_39_norm = command.parameter %weights, "blk.39.hc_attn_norm.weight" : view<8192xf32>
@@ -119650,11 +119968,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   }
   scf.if %gemm {
     kernel.launch @g_moe_combine_sorted[%t](%t, %max_rows, %ys_sorted, %pos, %wts, %sg, %y) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    }
   } else {
-    kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
-  }
-  scf.if %ring_sharded {
-    command.launch @llm_peer_reduce[%ring_odd, %t](%y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer)
+    scf.if %ring_sharded {
+      command.launch @llm_moe_combine_reduce[%ring_odd, %t](%ys, %wts, %sg, %y, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index, index](buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+    } else {
+      kernel.launch @g_moe_combine[%t](%t, %ys, %wts, %sg, %y) : [index](index, buffer, buffer, buffer, buffer)
+    }
   }
   // ---- final hyper-connection mixer
   %hco_norm = command.parameter %weights, "output_hc_norm.weight" : view<8192xf32>

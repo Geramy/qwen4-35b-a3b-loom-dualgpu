@@ -470,13 +470,14 @@ command.def public target(@device) @llm_peer_plan() launch(%metadata: buffer, %d
   command.return
 }
 
-// Each workgroup pushes one row as plain bf16 into the peer's in-band row,
-// then, once every lane's store is released, one lane raises the row's flag
-// at byte 4096 of that row to the stage's tag.
+// Two workgroups a row each push half the row (2 KB) as plain bf16 into the
+// peer's in-band row, then, once every lane's store is released, one lane
+// raises that half's flag (byte 4096 or 4100 of the row) to the stage's tag.
 kernel.def export("llm_peer_send") @llm_peer_send(%rows: index) {
   %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
   %threads = index.constant 256 : index
-  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+  kernel.launch.config workgroups(%rows, %c2, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%partial: buffer, %published: buffer, %digest_word: buffer, %half: index) {
   %c0 = index.constant 0 : index
   %zero = index.constant 0 : offset
@@ -491,33 +492,41 @@ kernel.def export("llm_peer_send") @llm_peer_send(%rows: index) {
   %tag = view.load %words[2] : view<8xi32> -> i32
   %row_origin = index.scale %row, %row_bytes : index, offset -> offset
   %band_origin = func.call @llm_peer_band_row(%row, %half) : (index, index) -> (offset)
-  %src_byte = index.scale %lane, %c32 : index, offset -> offset
+  %chunk = kernel.workgroup.id<y> : index
+  %c256 = index.constant 256 : index
+  %unit = index.madd %chunk, %c256, %lane : index
+  %c8 = index.constant 8 : offset
+  %c4 = index.constant 4 : offset
+  %src_byte = index.scale %unit, %c16 : index, offset -> offset
   %from_at = index.add %row_origin, %src_byte : offset
-  %dst_byte = index.scale %lane, %c16 : index, offset -> offset
+  %dst_byte = index.scale %unit, %c8 : index, offset -> offset
   %to_at = index.add %band_origin, %dst_byte : offset
-  %from = buffer.view %partial[%from_at] : buffer -> view<8xf32>
-  %to = buffer.view %published[%to_at] : buffer -> view<4xi32>
-  %wide = vector.load %from[%c0] : view<8xf32> -> vector<8xf32>
-  %narrow = vector.fptrunc %wide : vector<8xf32> to vector<8xbf16>
-  %bits = vector.bitcast %narrow : vector<8xbf16> to vector<4xi32>
-  vector.store %bits, %to[%c0] {cache_scope = system, cache_temporal = writeback} : vector<4xi32>, view<4xi32>
+  %from = buffer.view %partial[%from_at] : buffer -> view<4xf32>
+  %to = buffer.view %published[%to_at] : buffer -> view<2xi32>
+  %wide = vector.load %from[%c0] : view<4xf32> -> vector<4xf32>
+  %narrow = vector.fptrunc %wide : vector<4xf32> to vector<4xbf16>
+  %bits = vector.bitcast %narrow : vector<4xbf16> to vector<2xi32>
+  vector.store %bits, %to[%c0] {cache_scope = system, cache_temporal = writeback} : vector<2xi32>, view<2xi32>
   kernel.barrier<global> scope(workgroup) ordering(release)
   %lead = index.cmp eq, %lane, %c0 : index
   scf.if %lead {
-    %flag_at = index.add %band_origin, %flag_offset : offset
+    %chunk_flag = index.scale %chunk, %c4 : index, offset -> offset
+    %flag_base = index.add %band_origin, %flag_offset : offset
+    %flag_at = index.add %flag_base, %chunk_flag : offset
     %flag = buffer.view %published[%flag_at] : buffer -> view<1xi32>
     view.atomic.store %tag, %flag[0] {ordering = release, scope = system} : i32, view<1xi32>
   }
   kernel.return
 }
 
-// partial = bf16(partial) + peer once the row's flag bears the tag; then the
+// partial = bf16(partial) + peer once the half's flag bears the tag; then the
 // flag is cleared, so the slot's next use cannot match early. Bounded; expiry
 // poisons the rest of the stage and, through word 18, every later wait.
 kernel.def export("llm_peer_receive") @llm_peer_receive(%rows: index) {
   %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
   %threads = index.constant 256 : index
-  kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
+  kernel.launch.config workgroups(%rows, %c2, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%partial: buffer, %own: buffer, %flags: buffer, %digest_word: buffer, %half: index) {
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
@@ -540,14 +549,21 @@ kernel.def export("llm_peer_receive") @llm_peer_receive(%rows: index) {
   %stage_fault = view.load %words[4] : view<8xi32> -> i32
   %poisoned = scalar.cmpi ne, %stage_fault, %zero32 : i32
   %patient = scalar.xori %poisoned, %true : i1
-  %nan_lanes = vector.splati 2143289344 : vector<8xi32>
-  %nan = vector.bitcast %nan_lanes : vector<8xi32> to vector<8xf32>
+  %nan_lanes = vector.splati 2143289344 : vector<4xi32>
+  %nan = vector.bitcast %nan_lanes : vector<4xi32> to vector<4xf32>
   %row = kernel.workgroup.id<x> : index
   %lane_id = kernel.workitem.id<x> : index
   %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
   %row_origin = index.scale %row, %row_bytes : index, offset -> offset
   %band_origin = func.call @llm_peer_band_row(%row, %half) : (index, index) -> (offset)
-  %flag_at = index.add %band_origin, %flag_offset : offset
+  %chunk = kernel.workgroup.id<y> : index
+  %c256 = index.constant 256 : index
+  %unit = index.madd %chunk, %c256, %lane : index
+  %c8 = index.constant 8 : offset
+  %c4 = index.constant 4 : offset
+  %chunk_flag = index.scale %chunk, %c4 : index, offset -> offset
+  %flag_base = index.add %band_origin, %flag_offset : offset
+  %flag_at = index.add %flag_base, %chunk_flag : offset
   %flag = buffer.view %own[%flag_at] : buffer -> view<1xi32>
   %polls, %last, %landed = scf.while(%i = %c0 : index) -> (index, i32, i1) {
     // A GLC load bypasses GL0 but not GL1 on gfx11; only an acquire's
@@ -563,19 +579,19 @@ kernel.def export("llm_peer_receive") @llm_peer_receive(%rows: index) {
     %next = index.add %visited, %c1 : index
     scf.yield %next : index
   }
-  %data_byte = index.scale %lane, %c16 : index, offset -> offset
+  %data_byte = index.scale %unit, %c8 : index, offset -> offset
   %data_at = index.add %band_origin, %data_byte : offset
-  %data = buffer.view %own[%data_at] : buffer -> view<4xi32>
-  %theirs_bits = vector.load<volatile> %data[%c0] {cache_scope = system, cache_temporal = bypass} : view<4xi32> -> vector<4xi32>
-  %theirs_narrow = vector.bitcast %theirs_bits : vector<4xi32> to vector<8xbf16>
-  %theirs = vector.extf %theirs_narrow : vector<8xbf16> to vector<8xf32>
-  %mine_byte = index.scale %lane, %c32 : index, offset -> offset
+  %data = buffer.view %own[%data_at] : buffer -> view<2xi32>
+  %theirs_bits = vector.load<volatile> %data[%c0] {cache_scope = system, cache_temporal = bypass} : view<2xi32> -> vector<2xi32>
+  %theirs_narrow = vector.bitcast %theirs_bits : vector<2xi32> to vector<4xbf16>
+  %theirs = vector.extf %theirs_narrow : vector<4xbf16> to vector<4xf32>
+  %mine_byte = index.scale %unit, %c16 : index, offset -> offset
   %mine_at = index.add %row_origin, %mine_byte : offset
-  %mine_view = buffer.view %partial[%mine_at] : buffer -> view<8xf32>
-  %mine_wide = vector.load %mine_view[%c0] : view<8xf32> -> vector<8xf32>
-  %mine_narrow = vector.fptrunc %mine_wide : vector<8xf32> to vector<8xbf16>
-  %mine = vector.extf %mine_narrow : vector<8xbf16> to vector<8xf32>
-  %sum = vector.addf %mine, %theirs : vector<8xf32>
+  %mine_view = buffer.view %partial[%mine_at] : buffer -> view<4xf32>
+  %mine_wide = vector.load %mine_view[%c0] : view<4xf32> -> vector<4xf32>
+  %mine_narrow = vector.fptrunc %mine_wide : vector<4xf32> to vector<4xbf16>
+  %mine = vector.extf %mine_narrow : vector<4xbf16> to vector<4xf32>
+  %sum = vector.addf %mine, %theirs : vector<4xf32>
   %missing = scalar.xori %landed, %true : i1
   %expired = scalar.andi %missing, %patient : i1
   scf.if %expired {
@@ -598,8 +614,8 @@ kernel.def export("llm_peer_receive") @llm_peer_receive(%rows: index) {
     func.call @llm_peer_fault(%flags, %shard, %code_expiry) : (buffer, index, i32)
   }
   %faulted = scalar.ori %poisoned, %missing : i1
-  %value = scf.select %faulted, %nan, %sum : vector<8xf32>
-  vector.store %value, %mine_view[%c0] : vector<8xf32>, view<8xf32>
+  %value = scf.select %faulted, %nan, %sum : vector<4xf32>
+  vector.store %value, %mine_view[%c0] : vector<4xf32>, view<4xf32>
   kernel.barrier<global> scope(workgroup) ordering(acq_rel)
   %lead = index.cmp eq, %lane, %c0 : index
   scf.if %lead {
@@ -628,6 +644,121 @@ command.def public target(@device) @llm_peer_reduce(%half: index, %rows: index) 
     kernel.launch @llm_peer_copy[%rows](%partial, %peer, %base) : [index](buffer, buffer, offset)
     kernel.launch @llm_peer_gate(%flags, %digest_word, %peer, %base) : (buffer, buffer, buffer, offset)
     kernel.launch @llm_peer_accumulate[%rows](%partial, %own, %flags, %digest_word, %base) : [index](buffer, buffer, buffer, buffer, offset)
+  }
+  command.return
+}
+
+// g_moe_combine over four consecutive channels a thread, writing the sum to
+// %y and, with %push set, sending it as llm_peer_send does: each of the
+// row's two workgroups pushes its 2 KB half as plain bf16 and raises its flag.
+kernel.def export("g_moe_combine_send") @g_moe_combine_send(%tokens: index) {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%tokens, %c2, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%tokens_arg: index, %ys: buffer, %wts: buffer, %sg: buffer, %y: buffer, %published: buffer, %digest_word: buffer, %half: index, %push: i32) {
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %token_id = kernel.workgroup.id<x> : index
+  %token = index.assume %token_id [lt(%token_id, %tokens)] : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
+  %block = kernel.workgroup.id<y> : index
+  %c0 = index.constant 0 : index
+  %c4 = index.constant 4 : index
+  %c256 = index.constant 256 : index
+  %zero = index.constant 0 : offset
+  %c8 = index.constant 8 : offset
+  %c4b = index.constant 4 : offset
+  %flag_offset = index.constant 4096 : offset
+  %zero32 = scalar.constant 0 : i32
+  %unit_raw = index.madd %block, %c256, %lane : index
+  %unit = index.assume %unit_raw [range(%unit_raw, 0, 511)] : index
+  %ch_raw = index.mul %unit, %c4 : index
+  %ch = index.assume %ch_raw [range(%ch_raw, 0, 2044), multiple_of(%ch_raw, 4)] : index
+  %ys_view = buffer.view %ys[%zero] : buffer -> view<[%tokens]x8x2048xf32>
+  %w_view = buffer.view %wts[%zero] : buffer -> view<[%tokens]x8xf32>
+  %y_view = buffer.view %y[%zero] : buffer -> view<[%tokens]x2048xf32>
+  %sg_view = buffer.view %sg[%zero] : buffer -> view<[%tokens]xf32>
+  %sg_t = view.load %sg_view[%token] : view<[%tokens]xf32> -> f32
+  %sgv = vector.splat %sg_t : vector<4xf32>
+  %y_sh = vector.load %y_view[%token, %ch] : view<[%tokens]x2048xf32> -> vector<4xf32>
+  %y_old = vector.mulf %y_sh, %sgv : vector<4xf32>
+  %w0 = view.load %w_view[%token, 0] : view<[%tokens]x8xf32> -> f32
+  %wv0 = vector.splat %w0 : vector<4xf32>
+  %v0 = vector.load %ys_view[%token, 0, %ch] : view<[%tokens]x8x2048xf32> -> vector<4xf32>
+  %a0 = vector.fmaf %wv0, %v0, %y_old : vector<4xf32>
+  %w1 = view.load %w_view[%token, 1] : view<[%tokens]x8xf32> -> f32
+  %wv1 = vector.splat %w1 : vector<4xf32>
+  %v1 = vector.load %ys_view[%token, 1, %ch] : view<[%tokens]x8x2048xf32> -> vector<4xf32>
+  %a1 = vector.fmaf %wv1, %v1, %a0 : vector<4xf32>
+  %w2 = view.load %w_view[%token, 2] : view<[%tokens]x8xf32> -> f32
+  %wv2 = vector.splat %w2 : vector<4xf32>
+  %v2 = vector.load %ys_view[%token, 2, %ch] : view<[%tokens]x8x2048xf32> -> vector<4xf32>
+  %a2 = vector.fmaf %wv2, %v2, %a1 : vector<4xf32>
+  %w3 = view.load %w_view[%token, 3] : view<[%tokens]x8xf32> -> f32
+  %wv3 = vector.splat %w3 : vector<4xf32>
+  %v3 = vector.load %ys_view[%token, 3, %ch] : view<[%tokens]x8x2048xf32> -> vector<4xf32>
+  %a3 = vector.fmaf %wv3, %v3, %a2 : vector<4xf32>
+  %w4 = view.load %w_view[%token, 4] : view<[%tokens]x8xf32> -> f32
+  %wv4 = vector.splat %w4 : vector<4xf32>
+  %v4 = vector.load %ys_view[%token, 4, %ch] : view<[%tokens]x8x2048xf32> -> vector<4xf32>
+  %a4 = vector.fmaf %wv4, %v4, %a3 : vector<4xf32>
+  %w5 = view.load %w_view[%token, 5] : view<[%tokens]x8xf32> -> f32
+  %wv5 = vector.splat %w5 : vector<4xf32>
+  %v5 = vector.load %ys_view[%token, 5, %ch] : view<[%tokens]x8x2048xf32> -> vector<4xf32>
+  %a5 = vector.fmaf %wv5, %v5, %a4 : vector<4xf32>
+  %w6 = view.load %w_view[%token, 6] : view<[%tokens]x8xf32> -> f32
+  %wv6 = vector.splat %w6 : vector<4xf32>
+  %v6 = vector.load %ys_view[%token, 6, %ch] : view<[%tokens]x8x2048xf32> -> vector<4xf32>
+  %a6 = vector.fmaf %wv6, %v6, %a5 : vector<4xf32>
+  %w7 = view.load %w_view[%token, 7] : view<[%tokens]x8xf32> -> f32
+  %wv7 = vector.splat %w7 : vector<4xf32>
+  %v7 = vector.load %ys_view[%token, 7, %ch] : view<[%tokens]x8x2048xf32> -> vector<4xf32>
+  %a7 = vector.fmaf %wv7, %v7, %a6 : vector<4xf32>
+  vector.store %a7, %y_view[%token, %ch] : vector<4xf32>, view<[%tokens]x2048xf32>
+  %pushes = scalar.cmpi ne, %push, %zero32 : i32
+  %band_origin = func.call @llm_peer_band_row(%token, %half) : (index, index) -> (offset)
+  scf.if %pushes {
+    %byte = index.scale %unit, %c8 : index, offset -> offset
+    %to_at = index.add %band_origin, %byte : offset
+    %to = buffer.view %published[%to_at] : buffer -> view<2xi32>
+    %narrow = vector.fptrunc %a7 : vector<4xf32> to vector<4xbf16>
+    %bits = vector.bitcast %narrow : vector<4xbf16> to vector<2xi32>
+    vector.store %bits, %to[%c0] {cache_scope = system, cache_temporal = writeback} : vector<2xi32>, view<2xi32>
+  }
+  kernel.barrier<global> scope(workgroup) ordering(release)
+  %lead = index.cmp eq, %lane, %c0 : index
+  %raises = scalar.andi %lead, %pushes : i1
+  scf.if %raises {
+    %words = buffer.view %digest_word[%zero] : buffer -> view<8xi32>
+    %tag = view.load %words[2] : view<8xi32> -> i32
+    %block_flag = index.scale %block, %c4b : index, offset -> offset
+    %flag_base = index.add %band_origin, %flag_offset : offset
+    %flag_at = index.add %flag_base, %block_flag : offset
+    %flag = buffer.view %published[%flag_at] : buffer -> view<1xi32>
+    view.atomic.store %tag, %flag[0] {ordering = release, scope = system} : i32, view<1xi32>
+  }
+  kernel.return
+}
+
+// The MoE combine and the reduce that follows it, with the push folded into
+// the combine when the epoch fits the in-band rows.
+command.def public target(@device) @llm_moe_combine_reduce(%half: index, %rows: index) launch(%ys: buffer, %wts: buffer, %sg: buffer, %y: buffer, %own: buffer, %peer: buffer, %flags: buffer, %digest_word: buffer) {
+  %ring_rows = config.get @llm.ring_rows : index
+  %c2 = index.constant 2 : index
+  %band_limit = index.constant 16 : index
+  %short = index.cmp ule, %rows, %band_limit : index
+  %band_rows = index.mul %rows, %c2 : index
+  %fits = index.cmp ule, %band_rows, %ring_rows : index
+  %in_band = scalar.andi %short, %fits : i1
+  %push = scalar.constant 1 : i32
+  %keep = scalar.constant 0 : i32
+  scf.if %in_band {
+    kernel.launch @g_moe_combine_send[%rows](%rows, %ys, %wts, %sg, %y, %peer, %digest_word, %half, %push) : [index](index, buffer, buffer, buffer, buffer, buffer, buffer, index, i32)
+    kernel.launch @llm_peer_receive[%rows](%y, %own, %flags, %digest_word, %half) : [index](buffer, buffer, buffer, buffer, index)
+  } else {
+    kernel.launch @g_moe_combine_send[%rows](%rows, %ys, %wts, %sg, %y, %peer, %digest_word, %half, %keep) : [index](index, buffer, buffer, buffer, buffer, buffer, buffer, index, i32)
+    command.launch @llm_peer_reduce[%half, %rows](%y, %own, %peer, %flags, %digest_word) : [index, index](buffer, buffer, buffer, buffer, buffer)
   }
   command.return
 }
