@@ -1,0 +1,7 @@
+{
+  "listen": "0.0.0.0:8000",
+  "connections": 256,
+  "instances": [
+    {"name": "qwen4", "address": "127.0.0.1:8001", "models": ["qwen4-35b-a3b"]}
+  ]
+}

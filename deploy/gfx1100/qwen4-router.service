@@ -1,0 +1,15 @@
+[Unit]
+Description=loom-router in front of the Qwen4-35B-A3B loom-serve
+After=qwen4-serve.service
+StartLimitIntervalSec=900
+StartLimitBurst=5
+
+[Service]
+ExecStart=%h/qwen4/service/bin/loom-router --config=%h/qwen4/service/router.json
+Restart=on-failure
+RestartSec=10
+StandardOutput=append:%h/qwen4/service/router.log
+StandardError=append:%h/qwen4/service/router.log
+
+[Install]
+WantedBy=default.target

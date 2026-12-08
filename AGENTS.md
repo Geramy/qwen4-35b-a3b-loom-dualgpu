@@ -25,6 +25,40 @@ hrx-system pull request branches listed in `README.md`. Those carry the ring
 (`loom.shards`, `loom.shard`, `loom.sampling_decomposable`), separate model and
 K/V pools, K/V parking to RAM and disk, cancel on disconnect, and the router.
 
+## Build, install and run
+
+On a Linux host with two gfx1100 cards, ROCm's amdgpu driver, git, `bazelisk`
+and `lld`:
+
+```
+git clone git@github.com:Geramy/qwen4-35b-a3b-loom-dualgpu.git
+cd qwen4-35b-a3b-loom-dualgpu
+scripts/build_hrx.sh ~/hrx-system                 # -> ~/hrx-system/out/{loom-serve,loom-router}
+deploy/gfx1100/install.sh WEIGHTS_DIR ~/hrx-system/out
+systemctl --user start qwen4-serve qwen4-router
+systemctl --user enable qwen4-serve qwen4-router  # start at boot (needs loginctl enable-linger)
+```
+
+- `WEIGHTS_DIR` holds the files named in `package/model.json.lock`:
+  `Qwen4-35B-A3B-Q4_K_M.gguf`, `mtp-Qwen4-35B-A3B-Q4_K_M.gguf`,
+  `mmproj-Qwen4-35B-A3B-BF16.gguf` and `tokenizer.json`. Pass `TOKENIZER=path`
+  if the tokenizer lives elsewhere.
+- `install.sh` writes everything under `~/qwen4/service`: the package
+  (`pkg/`, with `parameter` linked to `WEIGHTS_DIR`), the binaries (`bin/`),
+  the descriptors, the K/V spill directory, and the two user units.
+- `deploy/gfx1100/devices.json` pins the cards (`amdgpu://0` and `amdgpu://3`)
+  and the pools: a 36 GiB elastic model pool, a 20 GiB fixed K/V pool and an
+  uncached ring pool per card.
+- `deploy-s0.json`/`deploy-s1.json` are the two shards: 32 rows, 32,768-token
+  context (the program's maximum), MTP drafting, K/V parked to 40 GB of RAM
+  then disk.
+- loom-serve listens on `127.0.0.1:8001`; `loom-router` serves
+  `0.0.0.0:8000` with the model name `qwen4-35b-a3b`.
+- The first request after a start compiles the program (about 40 s).
+- Logs: `~/qwen4/service/loom-serve.log` and `router.log`. Status:
+  `curl http://127.0.0.1:8001/v1/status`.
+- Stop the service before running any harness script on the same cards.
+
 ## Rules that are not negotiable
 
 **Nothing** written into this repository — code, comments, commit messages, PR

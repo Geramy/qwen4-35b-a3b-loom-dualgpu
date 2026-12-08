@@ -1,0 +1,19 @@
+[Unit]
+Description=loom-serve Qwen4-35B-A3B, tensor-parallel on GPUs 0 and 3
+After=network-online.target
+StartLimitIntervalSec=900
+StartLimitBurst=3
+
+[Service]
+WorkingDirectory=%h/qwen4/service
+ExecStart=%h/qwen4/service/bin/loom-serve --devices=%h/qwen4/service/devices.json --model=%h/qwen4/service/deploy-s0.json --model=%h/qwen4/service/deploy-s1.json --connections=256 --held_requests=128 --listen=127.0.0.1:8001
+Restart=on-failure
+RestartSec=60
+TimeoutStopSec=600
+StandardOutput=append:%h/qwen4/service/loom-serve.log
+StandardError=append:%h/qwen4/service/loom-serve.log
+LimitMEMLOCK=infinity
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=default.target
