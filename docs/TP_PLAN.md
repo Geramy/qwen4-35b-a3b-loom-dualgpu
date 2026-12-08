@@ -446,7 +446,7 @@ Current main (s53) against the one-card base (one27), drafting off, ctx 8k, medi
 
 The ratio rises with streams, as the fit predicts (the fixed per-step cost does not grow with rows; the expert bytes do), but stays well below 1.8.
 
-Derived from the same runs: two independent one-card replicas would serve 2 × 616.9 = 1,233.8 tok/s at 16 streams in total (8 each) and 2 × 687.1 = 1,374.2 tok/s at 32 (16 each), against 955.4 and 1,065.1 tok/s for the two-card split at the same totals, about 29% more in both cases. The split's case rests on what replicas cannot do: hold the model's state for one long context or one batch on half the weight memory per card.
+Derived from the same runs: two independent one-card replicas would serve 2 × 616.9 = 1,233.8 tok/s at 16 streams in total (8 each) and 2 × 687.1 = 1,374.2 tok/s at 32 (16 each), against 955.4 and 1,065.1 tok/s for the two-card split at the same totals, about 29% more in both cases. What the split keeps over replicas is single-stream speed (c1 about 190-200 against 150-157 tok/s on one card, steps 27-42) and about 9.7 GiB less weight per card for K/V and state (section 4).
 
 ## Refuted
 
