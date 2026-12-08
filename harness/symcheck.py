@@ -7,8 +7,8 @@
 import re
 import sys
 
-DEFINES = re.compile(r"^\s*(?:kernel|command|func|template)\.(?:def|decl)\b.*?@(\w[\w.]*)\s*[(<]")
-USES = re.compile(r"(?:kernel\.launch|command\.launch|func\.call|template\.apply<)\s*@(\w[\w.]*)")
+DEFINES = re.compile(r"^\s*(?:kernel|command|func|template|low\.func)\.(?:def|decl)\b.*?@(\w[\w.]*)\s*[(<]")
+USES = re.compile(r"(?:kernel\.launch|command\.launch|func\.call|low\.invoke|template\.apply<)\s*@(\w[\w.]*)")
 
 bad = 0
 for path in sys.argv[1:]:
