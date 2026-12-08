@@ -20,7 +20,7 @@ TOKENIZER=${TOKENIZER:-$WEIGHTS/tokenizer.json}
 cp "$TOKENIZER" "$S/pkg/tokenizer.json"
 cp -a "$R/program" "$S/pkg/program"
 ln -sfn "$WEIGHTS" "$S/pkg/parameter"
-cp "$OUT/loom-serve" "$OUT/loom-router" "$S/bin/"
+install -m 0755 "$OUT/loom-serve" "$OUT/loom-router" "$S/bin/"
 cp "$H/devices.json" "$H/router.json" "$S/"
 for shard in 0 1; do
   sed "s#%h#$HOME#g" "$H/deploy-s$shard.json" > "$S/deploy-s$shard.json"
