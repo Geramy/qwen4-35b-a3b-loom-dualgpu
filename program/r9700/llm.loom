@@ -34,6 +34,34 @@ func.def inline @g_kv_offset(%origins: buffer, %row: index, %position: index, %b
   func.return %bytes : offset
 }
 
+// The same pages holding only this card's KV head: 512 bytes a position.
+func.def inline @g_kv_offset_tp(%origins: buffer, %row: index, %position: index, %blocks: index, %plane: index, %pool: index) -> (offset) {
+  %c1 = index.constant 1 : index
+  %c16 = index.constant 16 : index
+  %record_stride = index.constant 40 : offset
+  %position_bytes = index.constant 512 : offset
+  %bounded_row = index.assume %row [range(%row, 0, 2147483646)] : index
+  %bounded_position = index.assume %position [range(%position, 0, 262143)] : index
+  %record_offset = index.scale %bounded_row, %record_stride : index, offset -> offset
+  %records = buffer.view %origins[%record_offset] : buffer -> view<5xi64>
+  %map64 = view.load %records[4] : view<5xi64> -> i64
+  %map_bound = scalar.assume %map64 [range(%map64, 0, 9223372036854775807)] : i64
+  %map_origin = index.cast %map_bound : i64 to offset
+  %page_value = index.div %bounded_position, %c16 : index
+  %last = index.sub %blocks, %c1 : index
+  %page = index.assume %page_value [range(%page_value, 0, %last), lt(%page_value, %blocks)] : index
+  %map = buffer.view %origins[%map_origin] : buffer -> view<[%blocks]xi32>
+  %physical32 = view.load %map[%page] : view<[%blocks]xi32> -> i32
+  %bounded_physical = scalar.assume %physical32 [range(%physical32, 0, 134217727)] : i32
+  %physical = index.cast %bounded_physical : i32 to index
+  %page_base = index.mul %physical, %c16 : index
+  %within = index.rem %bounded_position, %c16 : index
+  %slot = index.add %page_base, %within : index
+  %plane_slot = index.madd %plane, %pool, %slot : index
+  %bytes = index.scale %plane_slot, %position_bytes : index, offset -> offset
+  func.return %bytes : offset
+}
+
 // Q4_K / Q5_K 6-bit scale and minimum of group `group` (0-7) of a superblock,
 // from hrx-loom-library motif/format/ggml/q4_k.loom.
 func.def inline @g_k_scale_minimum(%packed_scales: vector<3xi32>, %group: index) -> (i32, i32) {
@@ -1159,7 +1187,7 @@ kernel.def target(@rdna3) export("g_gdn_chunk11") @g_gdn_chunk11(%spans: index) 
   %in_class = index.cmp uge, %length, %k_min_len : index
   %mine = scalar.andi %active, %in_class : i1
   scf.if %mine {
-  %layer_stride = index.constant 2195456 : offset
+  %layer_stride = index.constant 1097728 : offset
   %layer_bytes = index.scale %layer, %layer_stride : index, offset -> offset
   %reader, %writer, %fresh = func.call @g_gdn_slots(%origins, %row, %start32, %layer_bytes) : (buffer, index, i32, offset) -> (offset, offset, i1)
   %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x8192xf32>
@@ -1169,8 +1197,8 @@ kernel.def target(@rdna3) export("g_gdn_chunk11") @g_gdn_chunk11(%spans: index) 
   %a_view_g = buffer.view %ssm_a[%zero] : buffer -> view<32xf32>
   %bias_view = buffer.view %dt_bias[%zero] : buffer -> view<32xf32>
   %out_view = buffer.view %out[%zero] : buffer -> view<[%tokens]x4096xf32>
-  %state_view = buffer.view %arena[%reader] : buffer -> view<524288xf32>
-  %next_view = buffer.view %arena[%writer] : buffer -> view<524288xf32>
+  %state_view = buffer.view %arena[%reader] : buffer -> view<262144xf32>
+  %next_view = buffer.view %arena[%writer] : buffer -> view<262144xf32>
   %k0 = index.constant 0 : index
   %k1 = index.constant 1 : index
   %k2 = index.constant 2 : index
@@ -1238,7 +1266,9 @@ kernel.def target(@rdna3) export("g_gdn_chunk11") @g_gdn_chunk11(%spans: index) 
   %vbase = index.constant 4096 : index
   %vcol_head = index.add %vbase, %head_cols : index
   // state tile rows (dk = 16 kb + 8 half + i) of value column dv
-  %srow_dv = index.add %head_cols, %dv : index
+  %state_head = index.assume %own_local [range(%own_local, 0, 15)] : index
+  %state_cols = index.mul %state_head, %k_dv : index
+  %srow_dv = index.add %state_cols, %dv : index
   %sidx0 = index.mul %srow_dv, %k_dk : index
   %sidx_l = index.add %sidx0, %lane_half : index
 
@@ -1287,147 +1317,147 @@ kernel.def target(@rdna3) export("g_gdn_chunk11") @g_gdn_chunk11(%spans: index) 
   } else {
     %sk0_i = index.add %sidx_l, %k0 : index
     %sk0_0_i = index.add %sk0_i, %k0 : index
-    %sl0_0 = view.load %state_view[%sk0_0_i] : view<524288xf32> -> f32
+    %sl0_0 = view.load %state_view[%sk0_0_i] : view<262144xf32> -> f32
     %sk0_1_i = index.add %sk0_i, %k2 : index
-    %sl0_1 = view.load %state_view[%sk0_1_i] : view<524288xf32> -> f32
+    %sl0_1 = view.load %state_view[%sk0_1_i] : view<262144xf32> -> f32
     %sk0_2_i = index.add %sk0_i, %k4 : index
-    %sl0_2 = view.load %state_view[%sk0_2_i] : view<524288xf32> -> f32
+    %sl0_2 = view.load %state_view[%sk0_2_i] : view<262144xf32> -> f32
     %sk0_3_i = index.add %sk0_i, %k6 : index
-    %sl0_3 = view.load %state_view[%sk0_3_i] : view<524288xf32> -> f32
+    %sl0_3 = view.load %state_view[%sk0_3_i] : view<262144xf32> -> f32
     %sk0_4_i = index.add %sk0_i, %k8 : index
-    %sl0_4 = view.load %state_view[%sk0_4_i] : view<524288xf32> -> f32
+    %sl0_4 = view.load %state_view[%sk0_4_i] : view<262144xf32> -> f32
     %sk0_5_i = index.add %sk0_i, %k10 : index
-    %sl0_5 = view.load %state_view[%sk0_5_i] : view<524288xf32> -> f32
+    %sl0_5 = view.load %state_view[%sk0_5_i] : view<262144xf32> -> f32
     %sk0_6_i = index.add %sk0_i, %k12 : index
-    %sl0_6 = view.load %state_view[%sk0_6_i] : view<524288xf32> -> f32
+    %sl0_6 = view.load %state_view[%sk0_6_i] : view<262144xf32> -> f32
     %sk0_7_i = index.add %sk0_i, %k14 : index
-    %sl0_7 = view.load %state_view[%sk0_7_i] : view<524288xf32> -> f32
+    %sl0_7 = view.load %state_view[%sk0_7_i] : view<262144xf32> -> f32
     %sl0 = vector.from_elements %sl0_0, %sl0_1, %sl0_2, %sl0_3, %sl0_4, %sl0_5, %sl0_6, %sl0_7 : vector<8xf32>
     %sk1_i = index.add %sidx_l, %k16 : index
     %sk1_0_i = index.add %sk1_i, %k0 : index
-    %sl1_0 = view.load %state_view[%sk1_0_i] : view<524288xf32> -> f32
+    %sl1_0 = view.load %state_view[%sk1_0_i] : view<262144xf32> -> f32
     %sk1_1_i = index.add %sk1_i, %k2 : index
-    %sl1_1 = view.load %state_view[%sk1_1_i] : view<524288xf32> -> f32
+    %sl1_1 = view.load %state_view[%sk1_1_i] : view<262144xf32> -> f32
     %sk1_2_i = index.add %sk1_i, %k4 : index
-    %sl1_2 = view.load %state_view[%sk1_2_i] : view<524288xf32> -> f32
+    %sl1_2 = view.load %state_view[%sk1_2_i] : view<262144xf32> -> f32
     %sk1_3_i = index.add %sk1_i, %k6 : index
-    %sl1_3 = view.load %state_view[%sk1_3_i] : view<524288xf32> -> f32
+    %sl1_3 = view.load %state_view[%sk1_3_i] : view<262144xf32> -> f32
     %sk1_4_i = index.add %sk1_i, %k8 : index
-    %sl1_4 = view.load %state_view[%sk1_4_i] : view<524288xf32> -> f32
+    %sl1_4 = view.load %state_view[%sk1_4_i] : view<262144xf32> -> f32
     %sk1_5_i = index.add %sk1_i, %k10 : index
-    %sl1_5 = view.load %state_view[%sk1_5_i] : view<524288xf32> -> f32
+    %sl1_5 = view.load %state_view[%sk1_5_i] : view<262144xf32> -> f32
     %sk1_6_i = index.add %sk1_i, %k12 : index
-    %sl1_6 = view.load %state_view[%sk1_6_i] : view<524288xf32> -> f32
+    %sl1_6 = view.load %state_view[%sk1_6_i] : view<262144xf32> -> f32
     %sk1_7_i = index.add %sk1_i, %k14 : index
-    %sl1_7 = view.load %state_view[%sk1_7_i] : view<524288xf32> -> f32
+    %sl1_7 = view.load %state_view[%sk1_7_i] : view<262144xf32> -> f32
     %sl1 = vector.from_elements %sl1_0, %sl1_1, %sl1_2, %sl1_3, %sl1_4, %sl1_5, %sl1_6, %sl1_7 : vector<8xf32>
     %sk2_i = index.add %sidx_l, %k32 : index
     %sk2_0_i = index.add %sk2_i, %k0 : index
-    %sl2_0 = view.load %state_view[%sk2_0_i] : view<524288xf32> -> f32
+    %sl2_0 = view.load %state_view[%sk2_0_i] : view<262144xf32> -> f32
     %sk2_1_i = index.add %sk2_i, %k2 : index
-    %sl2_1 = view.load %state_view[%sk2_1_i] : view<524288xf32> -> f32
+    %sl2_1 = view.load %state_view[%sk2_1_i] : view<262144xf32> -> f32
     %sk2_2_i = index.add %sk2_i, %k4 : index
-    %sl2_2 = view.load %state_view[%sk2_2_i] : view<524288xf32> -> f32
+    %sl2_2 = view.load %state_view[%sk2_2_i] : view<262144xf32> -> f32
     %sk2_3_i = index.add %sk2_i, %k6 : index
-    %sl2_3 = view.load %state_view[%sk2_3_i] : view<524288xf32> -> f32
+    %sl2_3 = view.load %state_view[%sk2_3_i] : view<262144xf32> -> f32
     %sk2_4_i = index.add %sk2_i, %k8 : index
-    %sl2_4 = view.load %state_view[%sk2_4_i] : view<524288xf32> -> f32
+    %sl2_4 = view.load %state_view[%sk2_4_i] : view<262144xf32> -> f32
     %sk2_5_i = index.add %sk2_i, %k10 : index
-    %sl2_5 = view.load %state_view[%sk2_5_i] : view<524288xf32> -> f32
+    %sl2_5 = view.load %state_view[%sk2_5_i] : view<262144xf32> -> f32
     %sk2_6_i = index.add %sk2_i, %k12 : index
-    %sl2_6 = view.load %state_view[%sk2_6_i] : view<524288xf32> -> f32
+    %sl2_6 = view.load %state_view[%sk2_6_i] : view<262144xf32> -> f32
     %sk2_7_i = index.add %sk2_i, %k14 : index
-    %sl2_7 = view.load %state_view[%sk2_7_i] : view<524288xf32> -> f32
+    %sl2_7 = view.load %state_view[%sk2_7_i] : view<262144xf32> -> f32
     %sl2 = vector.from_elements %sl2_0, %sl2_1, %sl2_2, %sl2_3, %sl2_4, %sl2_5, %sl2_6, %sl2_7 : vector<8xf32>
     %sk3_i = index.add %sidx_l, %k48 : index
     %sk3_0_i = index.add %sk3_i, %k0 : index
-    %sl3_0 = view.load %state_view[%sk3_0_i] : view<524288xf32> -> f32
+    %sl3_0 = view.load %state_view[%sk3_0_i] : view<262144xf32> -> f32
     %sk3_1_i = index.add %sk3_i, %k2 : index
-    %sl3_1 = view.load %state_view[%sk3_1_i] : view<524288xf32> -> f32
+    %sl3_1 = view.load %state_view[%sk3_1_i] : view<262144xf32> -> f32
     %sk3_2_i = index.add %sk3_i, %k4 : index
-    %sl3_2 = view.load %state_view[%sk3_2_i] : view<524288xf32> -> f32
+    %sl3_2 = view.load %state_view[%sk3_2_i] : view<262144xf32> -> f32
     %sk3_3_i = index.add %sk3_i, %k6 : index
-    %sl3_3 = view.load %state_view[%sk3_3_i] : view<524288xf32> -> f32
+    %sl3_3 = view.load %state_view[%sk3_3_i] : view<262144xf32> -> f32
     %sk3_4_i = index.add %sk3_i, %k8 : index
-    %sl3_4 = view.load %state_view[%sk3_4_i] : view<524288xf32> -> f32
+    %sl3_4 = view.load %state_view[%sk3_4_i] : view<262144xf32> -> f32
     %sk3_5_i = index.add %sk3_i, %k10 : index
-    %sl3_5 = view.load %state_view[%sk3_5_i] : view<524288xf32> -> f32
+    %sl3_5 = view.load %state_view[%sk3_5_i] : view<262144xf32> -> f32
     %sk3_6_i = index.add %sk3_i, %k12 : index
-    %sl3_6 = view.load %state_view[%sk3_6_i] : view<524288xf32> -> f32
+    %sl3_6 = view.load %state_view[%sk3_6_i] : view<262144xf32> -> f32
     %sk3_7_i = index.add %sk3_i, %k14 : index
-    %sl3_7 = view.load %state_view[%sk3_7_i] : view<524288xf32> -> f32
+    %sl3_7 = view.load %state_view[%sk3_7_i] : view<262144xf32> -> f32
     %sl3 = vector.from_elements %sl3_0, %sl3_1, %sl3_2, %sl3_3, %sl3_4, %sl3_5, %sl3_6, %sl3_7 : vector<8xf32>
     %sk4_i = index.add %sidx_l, %k64 : index
     %sk4_0_i = index.add %sk4_i, %k0 : index
-    %sl4_0 = view.load %state_view[%sk4_0_i] : view<524288xf32> -> f32
+    %sl4_0 = view.load %state_view[%sk4_0_i] : view<262144xf32> -> f32
     %sk4_1_i = index.add %sk4_i, %k2 : index
-    %sl4_1 = view.load %state_view[%sk4_1_i] : view<524288xf32> -> f32
+    %sl4_1 = view.load %state_view[%sk4_1_i] : view<262144xf32> -> f32
     %sk4_2_i = index.add %sk4_i, %k4 : index
-    %sl4_2 = view.load %state_view[%sk4_2_i] : view<524288xf32> -> f32
+    %sl4_2 = view.load %state_view[%sk4_2_i] : view<262144xf32> -> f32
     %sk4_3_i = index.add %sk4_i, %k6 : index
-    %sl4_3 = view.load %state_view[%sk4_3_i] : view<524288xf32> -> f32
+    %sl4_3 = view.load %state_view[%sk4_3_i] : view<262144xf32> -> f32
     %sk4_4_i = index.add %sk4_i, %k8 : index
-    %sl4_4 = view.load %state_view[%sk4_4_i] : view<524288xf32> -> f32
+    %sl4_4 = view.load %state_view[%sk4_4_i] : view<262144xf32> -> f32
     %sk4_5_i = index.add %sk4_i, %k10 : index
-    %sl4_5 = view.load %state_view[%sk4_5_i] : view<524288xf32> -> f32
+    %sl4_5 = view.load %state_view[%sk4_5_i] : view<262144xf32> -> f32
     %sk4_6_i = index.add %sk4_i, %k12 : index
-    %sl4_6 = view.load %state_view[%sk4_6_i] : view<524288xf32> -> f32
+    %sl4_6 = view.load %state_view[%sk4_6_i] : view<262144xf32> -> f32
     %sk4_7_i = index.add %sk4_i, %k14 : index
-    %sl4_7 = view.load %state_view[%sk4_7_i] : view<524288xf32> -> f32
+    %sl4_7 = view.load %state_view[%sk4_7_i] : view<262144xf32> -> f32
     %sl4 = vector.from_elements %sl4_0, %sl4_1, %sl4_2, %sl4_3, %sl4_4, %sl4_5, %sl4_6, %sl4_7 : vector<8xf32>
     %sk5_i = index.add %sidx_l, %k80 : index
     %sk5_0_i = index.add %sk5_i, %k0 : index
-    %sl5_0 = view.load %state_view[%sk5_0_i] : view<524288xf32> -> f32
+    %sl5_0 = view.load %state_view[%sk5_0_i] : view<262144xf32> -> f32
     %sk5_1_i = index.add %sk5_i, %k2 : index
-    %sl5_1 = view.load %state_view[%sk5_1_i] : view<524288xf32> -> f32
+    %sl5_1 = view.load %state_view[%sk5_1_i] : view<262144xf32> -> f32
     %sk5_2_i = index.add %sk5_i, %k4 : index
-    %sl5_2 = view.load %state_view[%sk5_2_i] : view<524288xf32> -> f32
+    %sl5_2 = view.load %state_view[%sk5_2_i] : view<262144xf32> -> f32
     %sk5_3_i = index.add %sk5_i, %k6 : index
-    %sl5_3 = view.load %state_view[%sk5_3_i] : view<524288xf32> -> f32
+    %sl5_3 = view.load %state_view[%sk5_3_i] : view<262144xf32> -> f32
     %sk5_4_i = index.add %sk5_i, %k8 : index
-    %sl5_4 = view.load %state_view[%sk5_4_i] : view<524288xf32> -> f32
+    %sl5_4 = view.load %state_view[%sk5_4_i] : view<262144xf32> -> f32
     %sk5_5_i = index.add %sk5_i, %k10 : index
-    %sl5_5 = view.load %state_view[%sk5_5_i] : view<524288xf32> -> f32
+    %sl5_5 = view.load %state_view[%sk5_5_i] : view<262144xf32> -> f32
     %sk5_6_i = index.add %sk5_i, %k12 : index
-    %sl5_6 = view.load %state_view[%sk5_6_i] : view<524288xf32> -> f32
+    %sl5_6 = view.load %state_view[%sk5_6_i] : view<262144xf32> -> f32
     %sk5_7_i = index.add %sk5_i, %k14 : index
-    %sl5_7 = view.load %state_view[%sk5_7_i] : view<524288xf32> -> f32
+    %sl5_7 = view.load %state_view[%sk5_7_i] : view<262144xf32> -> f32
     %sl5 = vector.from_elements %sl5_0, %sl5_1, %sl5_2, %sl5_3, %sl5_4, %sl5_5, %sl5_6, %sl5_7 : vector<8xf32>
     %sk6_i = index.add %sidx_l, %k96 : index
     %sk6_0_i = index.add %sk6_i, %k0 : index
-    %sl6_0 = view.load %state_view[%sk6_0_i] : view<524288xf32> -> f32
+    %sl6_0 = view.load %state_view[%sk6_0_i] : view<262144xf32> -> f32
     %sk6_1_i = index.add %sk6_i, %k2 : index
-    %sl6_1 = view.load %state_view[%sk6_1_i] : view<524288xf32> -> f32
+    %sl6_1 = view.load %state_view[%sk6_1_i] : view<262144xf32> -> f32
     %sk6_2_i = index.add %sk6_i, %k4 : index
-    %sl6_2 = view.load %state_view[%sk6_2_i] : view<524288xf32> -> f32
+    %sl6_2 = view.load %state_view[%sk6_2_i] : view<262144xf32> -> f32
     %sk6_3_i = index.add %sk6_i, %k6 : index
-    %sl6_3 = view.load %state_view[%sk6_3_i] : view<524288xf32> -> f32
+    %sl6_3 = view.load %state_view[%sk6_3_i] : view<262144xf32> -> f32
     %sk6_4_i = index.add %sk6_i, %k8 : index
-    %sl6_4 = view.load %state_view[%sk6_4_i] : view<524288xf32> -> f32
+    %sl6_4 = view.load %state_view[%sk6_4_i] : view<262144xf32> -> f32
     %sk6_5_i = index.add %sk6_i, %k10 : index
-    %sl6_5 = view.load %state_view[%sk6_5_i] : view<524288xf32> -> f32
+    %sl6_5 = view.load %state_view[%sk6_5_i] : view<262144xf32> -> f32
     %sk6_6_i = index.add %sk6_i, %k12 : index
-    %sl6_6 = view.load %state_view[%sk6_6_i] : view<524288xf32> -> f32
+    %sl6_6 = view.load %state_view[%sk6_6_i] : view<262144xf32> -> f32
     %sk6_7_i = index.add %sk6_i, %k14 : index
-    %sl6_7 = view.load %state_view[%sk6_7_i] : view<524288xf32> -> f32
+    %sl6_7 = view.load %state_view[%sk6_7_i] : view<262144xf32> -> f32
     %sl6 = vector.from_elements %sl6_0, %sl6_1, %sl6_2, %sl6_3, %sl6_4, %sl6_5, %sl6_6, %sl6_7 : vector<8xf32>
     %sk7_i = index.add %sidx_l, %k112 : index
     %sk7_0_i = index.add %sk7_i, %k0 : index
-    %sl7_0 = view.load %state_view[%sk7_0_i] : view<524288xf32> -> f32
+    %sl7_0 = view.load %state_view[%sk7_0_i] : view<262144xf32> -> f32
     %sk7_1_i = index.add %sk7_i, %k2 : index
-    %sl7_1 = view.load %state_view[%sk7_1_i] : view<524288xf32> -> f32
+    %sl7_1 = view.load %state_view[%sk7_1_i] : view<262144xf32> -> f32
     %sk7_2_i = index.add %sk7_i, %k4 : index
-    %sl7_2 = view.load %state_view[%sk7_2_i] : view<524288xf32> -> f32
+    %sl7_2 = view.load %state_view[%sk7_2_i] : view<262144xf32> -> f32
     %sk7_3_i = index.add %sk7_i, %k6 : index
-    %sl7_3 = view.load %state_view[%sk7_3_i] : view<524288xf32> -> f32
+    %sl7_3 = view.load %state_view[%sk7_3_i] : view<262144xf32> -> f32
     %sk7_4_i = index.add %sk7_i, %k8 : index
-    %sl7_4 = view.load %state_view[%sk7_4_i] : view<524288xf32> -> f32
+    %sl7_4 = view.load %state_view[%sk7_4_i] : view<262144xf32> -> f32
     %sk7_5_i = index.add %sk7_i, %k10 : index
-    %sl7_5 = view.load %state_view[%sk7_5_i] : view<524288xf32> -> f32
+    %sl7_5 = view.load %state_view[%sk7_5_i] : view<262144xf32> -> f32
     %sk7_6_i = index.add %sk7_i, %k12 : index
-    %sl7_6 = view.load %state_view[%sk7_6_i] : view<524288xf32> -> f32
+    %sl7_6 = view.load %state_view[%sk7_6_i] : view<262144xf32> -> f32
     %sk7_7_i = index.add %sk7_i, %k14 : index
-    %sl7_7 = view.load %state_view[%sk7_7_i] : view<524288xf32> -> f32
+    %sl7_7 = view.load %state_view[%sk7_7_i] : view<262144xf32> -> f32
     %sl7 = vector.from_elements %sl7_0, %sl7_1, %sl7_2, %sl7_3, %sl7_4, %sl7_5, %sl7_6, %sl7_7 : vector<8xf32>
     scf.yield %sl0, %sl1, %sl2, %sl3, %sl4, %sl5, %sl6, %sl7 : vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
   }
@@ -3814,203 +3844,203 @@ kernel.def target(@rdna3) export("g_gdn_chunk11") @g_gdn_chunk11(%spans: index) 
     %so0_i = index.add %sidx_l, %k0 : index
     %sv0_0 = vector.extract %fin0[0] : vector<8xf32> -> f32
     %so0_0_i = index.add %so0_i, %k0 : index
-    view.store %sv0_0, %next_view[%so0_0_i] : f32, view<524288xf32>
+    view.store %sv0_0, %next_view[%so0_0_i] : f32, view<262144xf32>
     %sv0_1 = vector.extract %fin0[1] : vector<8xf32> -> f32
     %so0_1_i = index.add %so0_i, %k2 : index
-    view.store %sv0_1, %next_view[%so0_1_i] : f32, view<524288xf32>
+    view.store %sv0_1, %next_view[%so0_1_i] : f32, view<262144xf32>
     %sv0_2 = vector.extract %fin0[2] : vector<8xf32> -> f32
     %so0_2_i = index.add %so0_i, %k4 : index
-    view.store %sv0_2, %next_view[%so0_2_i] : f32, view<524288xf32>
+    view.store %sv0_2, %next_view[%so0_2_i] : f32, view<262144xf32>
     %sv0_3 = vector.extract %fin0[3] : vector<8xf32> -> f32
     %so0_3_i = index.add %so0_i, %k6 : index
-    view.store %sv0_3, %next_view[%so0_3_i] : f32, view<524288xf32>
+    view.store %sv0_3, %next_view[%so0_3_i] : f32, view<262144xf32>
     %sv0_4 = vector.extract %fin0[4] : vector<8xf32> -> f32
     %so0_4_i = index.add %so0_i, %k8 : index
-    view.store %sv0_4, %next_view[%so0_4_i] : f32, view<524288xf32>
+    view.store %sv0_4, %next_view[%so0_4_i] : f32, view<262144xf32>
     %sv0_5 = vector.extract %fin0[5] : vector<8xf32> -> f32
     %so0_5_i = index.add %so0_i, %k10 : index
-    view.store %sv0_5, %next_view[%so0_5_i] : f32, view<524288xf32>
+    view.store %sv0_5, %next_view[%so0_5_i] : f32, view<262144xf32>
     %sv0_6 = vector.extract %fin0[6] : vector<8xf32> -> f32
     %so0_6_i = index.add %so0_i, %k12 : index
-    view.store %sv0_6, %next_view[%so0_6_i] : f32, view<524288xf32>
+    view.store %sv0_6, %next_view[%so0_6_i] : f32, view<262144xf32>
     %sv0_7 = vector.extract %fin0[7] : vector<8xf32> -> f32
     %so0_7_i = index.add %so0_i, %k14 : index
-    view.store %sv0_7, %next_view[%so0_7_i] : f32, view<524288xf32>
+    view.store %sv0_7, %next_view[%so0_7_i] : f32, view<262144xf32>
     %so1_i = index.add %sidx_l, %k16 : index
     %sv1_0 = vector.extract %fin1[0] : vector<8xf32> -> f32
     %so1_0_i = index.add %so1_i, %k0 : index
-    view.store %sv1_0, %next_view[%so1_0_i] : f32, view<524288xf32>
+    view.store %sv1_0, %next_view[%so1_0_i] : f32, view<262144xf32>
     %sv1_1 = vector.extract %fin1[1] : vector<8xf32> -> f32
     %so1_1_i = index.add %so1_i, %k2 : index
-    view.store %sv1_1, %next_view[%so1_1_i] : f32, view<524288xf32>
+    view.store %sv1_1, %next_view[%so1_1_i] : f32, view<262144xf32>
     %sv1_2 = vector.extract %fin1[2] : vector<8xf32> -> f32
     %so1_2_i = index.add %so1_i, %k4 : index
-    view.store %sv1_2, %next_view[%so1_2_i] : f32, view<524288xf32>
+    view.store %sv1_2, %next_view[%so1_2_i] : f32, view<262144xf32>
     %sv1_3 = vector.extract %fin1[3] : vector<8xf32> -> f32
     %so1_3_i = index.add %so1_i, %k6 : index
-    view.store %sv1_3, %next_view[%so1_3_i] : f32, view<524288xf32>
+    view.store %sv1_3, %next_view[%so1_3_i] : f32, view<262144xf32>
     %sv1_4 = vector.extract %fin1[4] : vector<8xf32> -> f32
     %so1_4_i = index.add %so1_i, %k8 : index
-    view.store %sv1_4, %next_view[%so1_4_i] : f32, view<524288xf32>
+    view.store %sv1_4, %next_view[%so1_4_i] : f32, view<262144xf32>
     %sv1_5 = vector.extract %fin1[5] : vector<8xf32> -> f32
     %so1_5_i = index.add %so1_i, %k10 : index
-    view.store %sv1_5, %next_view[%so1_5_i] : f32, view<524288xf32>
+    view.store %sv1_5, %next_view[%so1_5_i] : f32, view<262144xf32>
     %sv1_6 = vector.extract %fin1[6] : vector<8xf32> -> f32
     %so1_6_i = index.add %so1_i, %k12 : index
-    view.store %sv1_6, %next_view[%so1_6_i] : f32, view<524288xf32>
+    view.store %sv1_6, %next_view[%so1_6_i] : f32, view<262144xf32>
     %sv1_7 = vector.extract %fin1[7] : vector<8xf32> -> f32
     %so1_7_i = index.add %so1_i, %k14 : index
-    view.store %sv1_7, %next_view[%so1_7_i] : f32, view<524288xf32>
+    view.store %sv1_7, %next_view[%so1_7_i] : f32, view<262144xf32>
     %so2_i = index.add %sidx_l, %k32 : index
     %sv2_0 = vector.extract %fin2[0] : vector<8xf32> -> f32
     %so2_0_i = index.add %so2_i, %k0 : index
-    view.store %sv2_0, %next_view[%so2_0_i] : f32, view<524288xf32>
+    view.store %sv2_0, %next_view[%so2_0_i] : f32, view<262144xf32>
     %sv2_1 = vector.extract %fin2[1] : vector<8xf32> -> f32
     %so2_1_i = index.add %so2_i, %k2 : index
-    view.store %sv2_1, %next_view[%so2_1_i] : f32, view<524288xf32>
+    view.store %sv2_1, %next_view[%so2_1_i] : f32, view<262144xf32>
     %sv2_2 = vector.extract %fin2[2] : vector<8xf32> -> f32
     %so2_2_i = index.add %so2_i, %k4 : index
-    view.store %sv2_2, %next_view[%so2_2_i] : f32, view<524288xf32>
+    view.store %sv2_2, %next_view[%so2_2_i] : f32, view<262144xf32>
     %sv2_3 = vector.extract %fin2[3] : vector<8xf32> -> f32
     %so2_3_i = index.add %so2_i, %k6 : index
-    view.store %sv2_3, %next_view[%so2_3_i] : f32, view<524288xf32>
+    view.store %sv2_3, %next_view[%so2_3_i] : f32, view<262144xf32>
     %sv2_4 = vector.extract %fin2[4] : vector<8xf32> -> f32
     %so2_4_i = index.add %so2_i, %k8 : index
-    view.store %sv2_4, %next_view[%so2_4_i] : f32, view<524288xf32>
+    view.store %sv2_4, %next_view[%so2_4_i] : f32, view<262144xf32>
     %sv2_5 = vector.extract %fin2[5] : vector<8xf32> -> f32
     %so2_5_i = index.add %so2_i, %k10 : index
-    view.store %sv2_5, %next_view[%so2_5_i] : f32, view<524288xf32>
+    view.store %sv2_5, %next_view[%so2_5_i] : f32, view<262144xf32>
     %sv2_6 = vector.extract %fin2[6] : vector<8xf32> -> f32
     %so2_6_i = index.add %so2_i, %k12 : index
-    view.store %sv2_6, %next_view[%so2_6_i] : f32, view<524288xf32>
+    view.store %sv2_6, %next_view[%so2_6_i] : f32, view<262144xf32>
     %sv2_7 = vector.extract %fin2[7] : vector<8xf32> -> f32
     %so2_7_i = index.add %so2_i, %k14 : index
-    view.store %sv2_7, %next_view[%so2_7_i] : f32, view<524288xf32>
+    view.store %sv2_7, %next_view[%so2_7_i] : f32, view<262144xf32>
     %so3_i = index.add %sidx_l, %k48 : index
     %sv3_0 = vector.extract %fin3[0] : vector<8xf32> -> f32
     %so3_0_i = index.add %so3_i, %k0 : index
-    view.store %sv3_0, %next_view[%so3_0_i] : f32, view<524288xf32>
+    view.store %sv3_0, %next_view[%so3_0_i] : f32, view<262144xf32>
     %sv3_1 = vector.extract %fin3[1] : vector<8xf32> -> f32
     %so3_1_i = index.add %so3_i, %k2 : index
-    view.store %sv3_1, %next_view[%so3_1_i] : f32, view<524288xf32>
+    view.store %sv3_1, %next_view[%so3_1_i] : f32, view<262144xf32>
     %sv3_2 = vector.extract %fin3[2] : vector<8xf32> -> f32
     %so3_2_i = index.add %so3_i, %k4 : index
-    view.store %sv3_2, %next_view[%so3_2_i] : f32, view<524288xf32>
+    view.store %sv3_2, %next_view[%so3_2_i] : f32, view<262144xf32>
     %sv3_3 = vector.extract %fin3[3] : vector<8xf32> -> f32
     %so3_3_i = index.add %so3_i, %k6 : index
-    view.store %sv3_3, %next_view[%so3_3_i] : f32, view<524288xf32>
+    view.store %sv3_3, %next_view[%so3_3_i] : f32, view<262144xf32>
     %sv3_4 = vector.extract %fin3[4] : vector<8xf32> -> f32
     %so3_4_i = index.add %so3_i, %k8 : index
-    view.store %sv3_4, %next_view[%so3_4_i] : f32, view<524288xf32>
+    view.store %sv3_4, %next_view[%so3_4_i] : f32, view<262144xf32>
     %sv3_5 = vector.extract %fin3[5] : vector<8xf32> -> f32
     %so3_5_i = index.add %so3_i, %k10 : index
-    view.store %sv3_5, %next_view[%so3_5_i] : f32, view<524288xf32>
+    view.store %sv3_5, %next_view[%so3_5_i] : f32, view<262144xf32>
     %sv3_6 = vector.extract %fin3[6] : vector<8xf32> -> f32
     %so3_6_i = index.add %so3_i, %k12 : index
-    view.store %sv3_6, %next_view[%so3_6_i] : f32, view<524288xf32>
+    view.store %sv3_6, %next_view[%so3_6_i] : f32, view<262144xf32>
     %sv3_7 = vector.extract %fin3[7] : vector<8xf32> -> f32
     %so3_7_i = index.add %so3_i, %k14 : index
-    view.store %sv3_7, %next_view[%so3_7_i] : f32, view<524288xf32>
+    view.store %sv3_7, %next_view[%so3_7_i] : f32, view<262144xf32>
     %so4_i = index.add %sidx_l, %k64 : index
     %sv4_0 = vector.extract %fin4[0] : vector<8xf32> -> f32
     %so4_0_i = index.add %so4_i, %k0 : index
-    view.store %sv4_0, %next_view[%so4_0_i] : f32, view<524288xf32>
+    view.store %sv4_0, %next_view[%so4_0_i] : f32, view<262144xf32>
     %sv4_1 = vector.extract %fin4[1] : vector<8xf32> -> f32
     %so4_1_i = index.add %so4_i, %k2 : index
-    view.store %sv4_1, %next_view[%so4_1_i] : f32, view<524288xf32>
+    view.store %sv4_1, %next_view[%so4_1_i] : f32, view<262144xf32>
     %sv4_2 = vector.extract %fin4[2] : vector<8xf32> -> f32
     %so4_2_i = index.add %so4_i, %k4 : index
-    view.store %sv4_2, %next_view[%so4_2_i] : f32, view<524288xf32>
+    view.store %sv4_2, %next_view[%so4_2_i] : f32, view<262144xf32>
     %sv4_3 = vector.extract %fin4[3] : vector<8xf32> -> f32
     %so4_3_i = index.add %so4_i, %k6 : index
-    view.store %sv4_3, %next_view[%so4_3_i] : f32, view<524288xf32>
+    view.store %sv4_3, %next_view[%so4_3_i] : f32, view<262144xf32>
     %sv4_4 = vector.extract %fin4[4] : vector<8xf32> -> f32
     %so4_4_i = index.add %so4_i, %k8 : index
-    view.store %sv4_4, %next_view[%so4_4_i] : f32, view<524288xf32>
+    view.store %sv4_4, %next_view[%so4_4_i] : f32, view<262144xf32>
     %sv4_5 = vector.extract %fin4[5] : vector<8xf32> -> f32
     %so4_5_i = index.add %so4_i, %k10 : index
-    view.store %sv4_5, %next_view[%so4_5_i] : f32, view<524288xf32>
+    view.store %sv4_5, %next_view[%so4_5_i] : f32, view<262144xf32>
     %sv4_6 = vector.extract %fin4[6] : vector<8xf32> -> f32
     %so4_6_i = index.add %so4_i, %k12 : index
-    view.store %sv4_6, %next_view[%so4_6_i] : f32, view<524288xf32>
+    view.store %sv4_6, %next_view[%so4_6_i] : f32, view<262144xf32>
     %sv4_7 = vector.extract %fin4[7] : vector<8xf32> -> f32
     %so4_7_i = index.add %so4_i, %k14 : index
-    view.store %sv4_7, %next_view[%so4_7_i] : f32, view<524288xf32>
+    view.store %sv4_7, %next_view[%so4_7_i] : f32, view<262144xf32>
     %so5_i = index.add %sidx_l, %k80 : index
     %sv5_0 = vector.extract %fin5[0] : vector<8xf32> -> f32
     %so5_0_i = index.add %so5_i, %k0 : index
-    view.store %sv5_0, %next_view[%so5_0_i] : f32, view<524288xf32>
+    view.store %sv5_0, %next_view[%so5_0_i] : f32, view<262144xf32>
     %sv5_1 = vector.extract %fin5[1] : vector<8xf32> -> f32
     %so5_1_i = index.add %so5_i, %k2 : index
-    view.store %sv5_1, %next_view[%so5_1_i] : f32, view<524288xf32>
+    view.store %sv5_1, %next_view[%so5_1_i] : f32, view<262144xf32>
     %sv5_2 = vector.extract %fin5[2] : vector<8xf32> -> f32
     %so5_2_i = index.add %so5_i, %k4 : index
-    view.store %sv5_2, %next_view[%so5_2_i] : f32, view<524288xf32>
+    view.store %sv5_2, %next_view[%so5_2_i] : f32, view<262144xf32>
     %sv5_3 = vector.extract %fin5[3] : vector<8xf32> -> f32
     %so5_3_i = index.add %so5_i, %k6 : index
-    view.store %sv5_3, %next_view[%so5_3_i] : f32, view<524288xf32>
+    view.store %sv5_3, %next_view[%so5_3_i] : f32, view<262144xf32>
     %sv5_4 = vector.extract %fin5[4] : vector<8xf32> -> f32
     %so5_4_i = index.add %so5_i, %k8 : index
-    view.store %sv5_4, %next_view[%so5_4_i] : f32, view<524288xf32>
+    view.store %sv5_4, %next_view[%so5_4_i] : f32, view<262144xf32>
     %sv5_5 = vector.extract %fin5[5] : vector<8xf32> -> f32
     %so5_5_i = index.add %so5_i, %k10 : index
-    view.store %sv5_5, %next_view[%so5_5_i] : f32, view<524288xf32>
+    view.store %sv5_5, %next_view[%so5_5_i] : f32, view<262144xf32>
     %sv5_6 = vector.extract %fin5[6] : vector<8xf32> -> f32
     %so5_6_i = index.add %so5_i, %k12 : index
-    view.store %sv5_6, %next_view[%so5_6_i] : f32, view<524288xf32>
+    view.store %sv5_6, %next_view[%so5_6_i] : f32, view<262144xf32>
     %sv5_7 = vector.extract %fin5[7] : vector<8xf32> -> f32
     %so5_7_i = index.add %so5_i, %k14 : index
-    view.store %sv5_7, %next_view[%so5_7_i] : f32, view<524288xf32>
+    view.store %sv5_7, %next_view[%so5_7_i] : f32, view<262144xf32>
     %so6_i = index.add %sidx_l, %k96 : index
     %sv6_0 = vector.extract %fin6[0] : vector<8xf32> -> f32
     %so6_0_i = index.add %so6_i, %k0 : index
-    view.store %sv6_0, %next_view[%so6_0_i] : f32, view<524288xf32>
+    view.store %sv6_0, %next_view[%so6_0_i] : f32, view<262144xf32>
     %sv6_1 = vector.extract %fin6[1] : vector<8xf32> -> f32
     %so6_1_i = index.add %so6_i, %k2 : index
-    view.store %sv6_1, %next_view[%so6_1_i] : f32, view<524288xf32>
+    view.store %sv6_1, %next_view[%so6_1_i] : f32, view<262144xf32>
     %sv6_2 = vector.extract %fin6[2] : vector<8xf32> -> f32
     %so6_2_i = index.add %so6_i, %k4 : index
-    view.store %sv6_2, %next_view[%so6_2_i] : f32, view<524288xf32>
+    view.store %sv6_2, %next_view[%so6_2_i] : f32, view<262144xf32>
     %sv6_3 = vector.extract %fin6[3] : vector<8xf32> -> f32
     %so6_3_i = index.add %so6_i, %k6 : index
-    view.store %sv6_3, %next_view[%so6_3_i] : f32, view<524288xf32>
+    view.store %sv6_3, %next_view[%so6_3_i] : f32, view<262144xf32>
     %sv6_4 = vector.extract %fin6[4] : vector<8xf32> -> f32
     %so6_4_i = index.add %so6_i, %k8 : index
-    view.store %sv6_4, %next_view[%so6_4_i] : f32, view<524288xf32>
+    view.store %sv6_4, %next_view[%so6_4_i] : f32, view<262144xf32>
     %sv6_5 = vector.extract %fin6[5] : vector<8xf32> -> f32
     %so6_5_i = index.add %so6_i, %k10 : index
-    view.store %sv6_5, %next_view[%so6_5_i] : f32, view<524288xf32>
+    view.store %sv6_5, %next_view[%so6_5_i] : f32, view<262144xf32>
     %sv6_6 = vector.extract %fin6[6] : vector<8xf32> -> f32
     %so6_6_i = index.add %so6_i, %k12 : index
-    view.store %sv6_6, %next_view[%so6_6_i] : f32, view<524288xf32>
+    view.store %sv6_6, %next_view[%so6_6_i] : f32, view<262144xf32>
     %sv6_7 = vector.extract %fin6[7] : vector<8xf32> -> f32
     %so6_7_i = index.add %so6_i, %k14 : index
-    view.store %sv6_7, %next_view[%so6_7_i] : f32, view<524288xf32>
+    view.store %sv6_7, %next_view[%so6_7_i] : f32, view<262144xf32>
     %so7_i = index.add %sidx_l, %k112 : index
     %sv7_0 = vector.extract %fin7[0] : vector<8xf32> -> f32
     %so7_0_i = index.add %so7_i, %k0 : index
-    view.store %sv7_0, %next_view[%so7_0_i] : f32, view<524288xf32>
+    view.store %sv7_0, %next_view[%so7_0_i] : f32, view<262144xf32>
     %sv7_1 = vector.extract %fin7[1] : vector<8xf32> -> f32
     %so7_1_i = index.add %so7_i, %k2 : index
-    view.store %sv7_1, %next_view[%so7_1_i] : f32, view<524288xf32>
+    view.store %sv7_1, %next_view[%so7_1_i] : f32, view<262144xf32>
     %sv7_2 = vector.extract %fin7[2] : vector<8xf32> -> f32
     %so7_2_i = index.add %so7_i, %k4 : index
-    view.store %sv7_2, %next_view[%so7_2_i] : f32, view<524288xf32>
+    view.store %sv7_2, %next_view[%so7_2_i] : f32, view<262144xf32>
     %sv7_3 = vector.extract %fin7[3] : vector<8xf32> -> f32
     %so7_3_i = index.add %so7_i, %k6 : index
-    view.store %sv7_3, %next_view[%so7_3_i] : f32, view<524288xf32>
+    view.store %sv7_3, %next_view[%so7_3_i] : f32, view<262144xf32>
     %sv7_4 = vector.extract %fin7[4] : vector<8xf32> -> f32
     %so7_4_i = index.add %so7_i, %k8 : index
-    view.store %sv7_4, %next_view[%so7_4_i] : f32, view<524288xf32>
+    view.store %sv7_4, %next_view[%so7_4_i] : f32, view<262144xf32>
     %sv7_5 = vector.extract %fin7[5] : vector<8xf32> -> f32
     %so7_5_i = index.add %so7_i, %k10 : index
-    view.store %sv7_5, %next_view[%so7_5_i] : f32, view<524288xf32>
+    view.store %sv7_5, %next_view[%so7_5_i] : f32, view<262144xf32>
     %sv7_6 = vector.extract %fin7[6] : vector<8xf32> -> f32
     %so7_6_i = index.add %so7_i, %k12 : index
-    view.store %sv7_6, %next_view[%so7_6_i] : f32, view<524288xf32>
+    view.store %sv7_6, %next_view[%so7_6_i] : f32, view<262144xf32>
     %sv7_7 = vector.extract %fin7[7] : vector<8xf32> -> f32
     %so7_7_i = index.add %so7_i, %k14 : index
-    view.store %sv7_7, %next_view[%so7_7_i] : f32, view<524288xf32>
+    view.store %sv7_7, %next_view[%so7_7_i] : f32, view<262144xf32>
 
     }
   }
@@ -26239,7 +26269,7 @@ kernel.def target(@rdna3) export("g_attention_flash2_tp") @g_attention_flash2_tp
   %st_dim = index.assume %st_dim_value [range(%st_dim_value, 0, 224)] : index
   %kz = vector.splatf 0.0 : vector<32xf16>
   %plane_bytes_i = index.mul %pool, %c1 : index
-  %pos_bytes = index.constant 1024 : offset
+  %pos_bytes = index.constant 512 : offset
   %v_plane_delta = index.scale %plane_bytes_i, %pos_bytes : index, offset -> offset
   // S exchange slots: mine and my partner's (wave ^ 1).
   %my_s = index.mul %wave, %c32 : index
@@ -26260,12 +26290,12 @@ kernel.def target(@rdna3) export("g_attention_flash2_tp") @g_attention_flash2_tp
       %key_valid = index.cmp ule, %key_pos, %pos_last : index
       %kvals, %vvals = scf.if %key_valid -> (vector<32xf16>, vector<32xf16>) {
         %kp = index.assume %key_pos [range(%key_pos, 0, 262143)] : index
-        %k_offset = func.call @g_kv_offset(%origins, %row, %kp, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+        %k_offset = func.call @g_kv_offset_tp(%origins, %row, %kp, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
         %v_offset = index.add %k_offset, %v_plane_delta : offset
-        %k_cache = buffer.view %arena[%k_offset] : buffer -> view<2x256xf16>
-        %v_cache = buffer.view %arena[%v_offset] : buffer -> view<2x256xf16>
-        %kh = vector.load %k_cache[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
-        %vh = vector.load %v_cache[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
+        %k_cache = buffer.view %arena[%k_offset] : buffer -> view<1x256xf16>
+        %v_cache = buffer.view %arena[%v_offset] : buffer -> view<1x256xf16>
+        %kh = vector.load %k_cache[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
+        %vh = vector.load %v_cache[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
         scf.yield %kh, %vh : vector<32xf16>, vector<32xf16>
       } else {
         scf.yield %kz, %kz : vector<32xf16>, vector<32xf16>
@@ -26815,12 +26845,12 @@ kernel.def target(@rdna3) export("g_attention_flash2_tp") @g_attention_flash2_tp
       %key_valid_pt = index.cmp ule, %key_pos_pt, %pos_last : index
       %kvals_pt, %vvals_pt = scf.if %key_valid_pt -> (vector<32xf16>, vector<32xf16>) {
         %kp_pt = index.assume %key_pos_pt [range(%key_pos_pt, 0, 262143)] : index
-        %k_offset_pt = func.call @g_kv_offset(%origins, %row, %kp_pt, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+        %k_offset_pt = func.call @g_kv_offset_tp(%origins, %row, %kp_pt, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
         %v_offset_pt = index.add %k_offset_pt, %v_plane_delta : offset
-        %k_cache_pt = buffer.view %arena[%k_offset_pt] : buffer -> view<2x256xf16>
-        %v_cache_pt = buffer.view %arena[%v_offset_pt] : buffer -> view<2x256xf16>
-        %kh_pt = vector.load %k_cache_pt[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
-        %vh_pt = vector.load %v_cache_pt[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
+        %k_cache_pt = buffer.view %arena[%k_offset_pt] : buffer -> view<1x256xf16>
+        %v_cache_pt = buffer.view %arena[%v_offset_pt] : buffer -> view<1x256xf16>
+        %kh_pt = vector.load %k_cache_pt[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
+        %vh_pt = vector.load %v_cache_pt[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
         scf.yield %kh_pt, %vh_pt : vector<32xf16>, vector<32xf16>
       } else {
         scf.yield %kz, %kz : vector<32xf16>, vector<32xf16>
@@ -28959,7 +28989,7 @@ kernel.def target(@rdna4) export("g_attention_flash2_rdna4_tp") @g_attention_fla
   %st_dim = index.assume %st_dim_value [range(%st_dim_value, 0, 224)] : index
   %kz = vector.splatf 0.0 : vector<32xf16>
   %plane_bytes_i = index.mul %pool, %c1 : index
-  %pos_bytes = index.constant 1024 : offset
+  %pos_bytes = index.constant 512 : offset
   %v_plane_delta = index.scale %plane_bytes_i, %pos_bytes : index, offset -> offset
   // S exchange slots: mine and my partner's (wave ^ 1).
   %my_s = index.mul %wave, %c32 : index
@@ -28980,12 +29010,12 @@ kernel.def target(@rdna4) export("g_attention_flash2_rdna4_tp") @g_attention_fla
       %key_valid = index.cmp ule, %key_pos, %pos_last : index
       %kvals, %vvals = scf.if %key_valid -> (vector<32xf16>, vector<32xf16>) {
         %kp = index.assume %key_pos [range(%key_pos, 0, 262143)] : index
-        %k_offset = func.call @g_kv_offset(%origins, %row, %kp, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+        %k_offset = func.call @g_kv_offset_tp(%origins, %row, %kp, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
         %v_offset = index.add %k_offset, %v_plane_delta : offset
-        %k_cache = buffer.view %arena[%k_offset] : buffer -> view<2x256xf16>
-        %v_cache = buffer.view %arena[%v_offset] : buffer -> view<2x256xf16>
-        %kh = vector.load %k_cache[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
-        %vh = vector.load %v_cache[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
+        %k_cache = buffer.view %arena[%k_offset] : buffer -> view<1x256xf16>
+        %v_cache = buffer.view %arena[%v_offset] : buffer -> view<1x256xf16>
+        %kh = vector.load %k_cache[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
+        %vh = vector.load %v_cache[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
         scf.yield %kh, %vh : vector<32xf16>, vector<32xf16>
       } else {
         scf.yield %kz, %kz : vector<32xf16>, vector<32xf16>
@@ -29495,12 +29525,12 @@ kernel.def target(@rdna4) export("g_attention_flash2_rdna4_tp") @g_attention_fla
       %key_valid_pt = index.cmp ule, %key_pos_pt, %pos_last : index
       %kvals_pt, %vvals_pt = scf.if %key_valid_pt -> (vector<32xf16>, vector<32xf16>) {
         %kp_pt = index.assume %key_pos_pt [range(%key_pos_pt, 0, 262143)] : index
-        %k_offset_pt = func.call @g_kv_offset(%origins, %row, %kp_pt, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+        %k_offset_pt = func.call @g_kv_offset_tp(%origins, %row, %kp_pt, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
         %v_offset_pt = index.add %k_offset_pt, %v_plane_delta : offset
-        %k_cache_pt = buffer.view %arena[%k_offset_pt] : buffer -> view<2x256xf16>
-        %v_cache_pt = buffer.view %arena[%v_offset_pt] : buffer -> view<2x256xf16>
-        %kh_pt = vector.load %k_cache_pt[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
-        %vh_pt = vector.load %v_cache_pt[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
+        %k_cache_pt = buffer.view %arena[%k_offset_pt] : buffer -> view<1x256xf16>
+        %v_cache_pt = buffer.view %arena[%v_offset_pt] : buffer -> view<1x256xf16>
+        %kh_pt = vector.load %k_cache_pt[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
+        %vh_pt = vector.load %v_cache_pt[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
         scf.yield %kh_pt, %vh_pt : vector<32xf16>, vector<32xf16>
       } else {
         scf.yield %kz, %kz : vector<32xf16>, vector<32xf16>
@@ -59922,7 +59952,6 @@ kernel.def export("g_qk_rope_store_tp") @g_qk_rope_store_tp(%tokens: index) {
       view.store %r7, %q_view[%token, %qh, %d7] : f32, view<[%tokens]x16x256xf32>
     } else {
       scf.if %live {
-        %kh = index.assume %rope_shard [range(%rope_shard, 0, 1)] : index
         %row_bound = scalar.assume %row32 [range(%row32, 0, 2147483646)] : i32
         %row = index.cast %row_bound : i32 to index
         %position_bound = scalar.assume %position_low [range(%position_low, 0, 262143)] : i32
@@ -59930,52 +59959,52 @@ kernel.def export("g_qk_rope_store_tp") @g_qk_rope_store_tp(%tokens: index) {
         %padded = index.add %context, %c15 : index
         %blocks = index.div %padded, %c16 : index
         %k_plane = index.mul %layer, %c2 : index
-        %k_offset = func.call @g_kv_offset(%origins, %row, %position, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
-        %position_bytes_v = index.constant 1024 : offset
+        %k_offset = func.call @g_kv_offset_tp(%origins, %row, %position, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+        %position_bytes_v = index.constant 512 : offset
         %plane_stride = index.scale %pool, %position_bytes_v : index, offset -> offset
         %v_offset = index.add %k_offset, %plane_stride : offset
-        %k_cache = buffer.view %arena[%k_offset] : buffer -> view<2x256xf16>
-        %v_cache = buffer.view %arena[%v_offset] : buffer -> view<2x256xf16>
+        %k_cache = buffer.view %arena[%k_offset] : buffer -> view<1x256xf16>
+        %v_cache = buffer.view %arena[%v_offset] : buffer -> view<1x256xf16>
         %h0 = scalar.fptrunc %r0 : f32 to f16
-        view.store %h0, %k_cache[%kh, %lane] : f16, view<2x256xf16>
+        view.store %h0, %k_cache[%c0, %lane] : f16, view<1x256xf16>
         %vv0 = view.load %v_view[%token, %c0, %lane] : view<[%tokens]x1x256xf32> -> f32
         %vh0 = scalar.fptrunc %vv0 : f32 to f16
-        view.store %vh0, %v_cache[%kh, %lane] : f16, view<2x256xf16>
+        view.store %vh0, %v_cache[%c0, %lane] : f16, view<1x256xf16>
         %h1 = scalar.fptrunc %r1 : f32 to f16
-        view.store %h1, %k_cache[%kh, %d1] : f16, view<2x256xf16>
+        view.store %h1, %k_cache[%c0, %d1] : f16, view<1x256xf16>
         %vv1 = view.load %v_view[%token, %c0, %d1] : view<[%tokens]x1x256xf32> -> f32
         %vh1 = scalar.fptrunc %vv1 : f32 to f16
-        view.store %vh1, %v_cache[%kh, %d1] : f16, view<2x256xf16>
+        view.store %vh1, %v_cache[%c0, %d1] : f16, view<1x256xf16>
         %h2 = scalar.fptrunc %r2 : f32 to f16
-        view.store %h2, %k_cache[%kh, %d2] : f16, view<2x256xf16>
+        view.store %h2, %k_cache[%c0, %d2] : f16, view<1x256xf16>
         %vv2 = view.load %v_view[%token, %c0, %d2] : view<[%tokens]x1x256xf32> -> f32
         %vh2 = scalar.fptrunc %vv2 : f32 to f16
-        view.store %vh2, %v_cache[%kh, %d2] : f16, view<2x256xf16>
+        view.store %vh2, %v_cache[%c0, %d2] : f16, view<1x256xf16>
         %h3 = scalar.fptrunc %r3 : f32 to f16
-        view.store %h3, %k_cache[%kh, %d3] : f16, view<2x256xf16>
+        view.store %h3, %k_cache[%c0, %d3] : f16, view<1x256xf16>
         %vv3 = view.load %v_view[%token, %c0, %d3] : view<[%tokens]x1x256xf32> -> f32
         %vh3 = scalar.fptrunc %vv3 : f32 to f16
-        view.store %vh3, %v_cache[%kh, %d3] : f16, view<2x256xf16>
+        view.store %vh3, %v_cache[%c0, %d3] : f16, view<1x256xf16>
         %h4 = scalar.fptrunc %r4 : f32 to f16
-        view.store %h4, %k_cache[%kh, %d4] : f16, view<2x256xf16>
+        view.store %h4, %k_cache[%c0, %d4] : f16, view<1x256xf16>
         %vv4 = view.load %v_view[%token, %c0, %d4] : view<[%tokens]x1x256xf32> -> f32
         %vh4 = scalar.fptrunc %vv4 : f32 to f16
-        view.store %vh4, %v_cache[%kh, %d4] : f16, view<2x256xf16>
+        view.store %vh4, %v_cache[%c0, %d4] : f16, view<1x256xf16>
         %h5 = scalar.fptrunc %r5 : f32 to f16
-        view.store %h5, %k_cache[%kh, %d5] : f16, view<2x256xf16>
+        view.store %h5, %k_cache[%c0, %d5] : f16, view<1x256xf16>
         %vv5 = view.load %v_view[%token, %c0, %d5] : view<[%tokens]x1x256xf32> -> f32
         %vh5 = scalar.fptrunc %vv5 : f32 to f16
-        view.store %vh5, %v_cache[%kh, %d5] : f16, view<2x256xf16>
+        view.store %vh5, %v_cache[%c0, %d5] : f16, view<1x256xf16>
         %h6 = scalar.fptrunc %r6 : f32 to f16
-        view.store %h6, %k_cache[%kh, %d6] : f16, view<2x256xf16>
+        view.store %h6, %k_cache[%c0, %d6] : f16, view<1x256xf16>
         %vv6 = view.load %v_view[%token, %c0, %d6] : view<[%tokens]x1x256xf32> -> f32
         %vh6 = scalar.fptrunc %vv6 : f32 to f16
-        view.store %vh6, %v_cache[%kh, %d6] : f16, view<2x256xf16>
+        view.store %vh6, %v_cache[%c0, %d6] : f16, view<1x256xf16>
         %h7 = scalar.fptrunc %r7 : f32 to f16
-        view.store %h7, %k_cache[%kh, %d7] : f16, view<2x256xf16>
+        view.store %h7, %k_cache[%c0, %d7] : f16, view<1x256xf16>
         %vv7 = view.load %v_view[%token, %c0, %d7] : view<[%tokens]x1x256xf32> -> f32
         %vh7 = scalar.fptrunc %vv7 : f32 to f16
-        view.store %vh7, %v_cache[%kh, %d7] : f16, view<2x256xf16>
+        view.store %vh7, %v_cache[%c0, %d7] : f16, view<1x256xf16>
       }
     }
   }
@@ -60713,7 +60742,7 @@ kernel.def export("g_attention_split_tp") @g_attention_split_tp(%tokens: index) 
     %k_plane = index.mul %layer, %c2 : index
     %v_plane = index.add %k_plane, %c1 : index
     // V of a position sits one plane (pool positions x 512 bytes) after its K.
-    %position_bytes_v = index.constant 1024 : offset
+    %position_bytes_v = index.constant 512 : offset
     %plane_stride = index.scale %pool, %position_bytes_v : index, offset -> offset
     %is_sliding = scalar.cmpi ne, %sliding, %c0_i32 : i32
     %far = index.cmp uge, %position, %window : index
@@ -60744,214 +60773,214 @@ kernel.def export("g_attention_split_tp") @g_attention_split_tp(%tokens: index) 
     %lo_q = index.div %lo_abs, %cU : index
     %lo_al = index.mul %lo_q, %cU : index
     %m_final, %l_final, %acc_final = scf.for %j = [%lo_al to %hi_abs step %cU](%m = %neg_big : f32, %l = %zero_f : f32, %acc = %zero4 : vector<8xf32>) -> (f32, f32, vector<8xf32>) {
-      %kb_off = func.call @g_kv_offset(%origins, %row, %j, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+      %kb_off = func.call @g_kv_offset_tp(%origins, %row, %j, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
       %key0_raw = index.add %j, %c0u : index
       %okl0 = index.cmp uge, %key0_raw, %lo_abs : index
       %okh0 = index.cmp ult, %key0_raw, %hi_abs : index
       %ok0 = scalar.andi %okl0, %okh0 : i1
       %kd0 = index.constant 0 : offset
       %ko0 = index.add %kb_off, %kd0 : offset
-      %kc0 = buffer.view %arena[%ko0] : buffer -> view<2x32x8xf16>
-      %kh0 = vector.load %kc0[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc0 = buffer.view %arena[%ko0] : buffer -> view<1x32x8xf16>
+      %kh0 = vector.load %kc0[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k0 = vector.extf %kh0 : vector<8xf16> to vector<8xf32>
       %vo0 = index.add %ko0, %plane_stride : offset
-      %vc0 = buffer.view %arena[%vo0] : buffer -> view<2x32x8xf16>
-      %vh0 = vector.load %vc0[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc0 = buffer.view %arena[%vo0] : buffer -> view<1x32x8xf16>
+      %vh0 = vector.load %vc0[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v0 = vector.extf %vh0 : vector<8xf16> to vector<8xf32>
       %key1_raw = index.add %j, %c1u : index
       %okl1 = index.cmp uge, %key1_raw, %lo_abs : index
       %okh1 = index.cmp ult, %key1_raw, %hi_abs : index
       %ok1 = scalar.andi %okl1, %okh1 : i1
-      %kd1 = index.constant 1024 : offset
+      %kd1 = index.constant 512 : offset
       %ko1 = index.add %kb_off, %kd1 : offset
-      %kc1 = buffer.view %arena[%ko1] : buffer -> view<2x32x8xf16>
-      %kh1 = vector.load %kc1[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc1 = buffer.view %arena[%ko1] : buffer -> view<1x32x8xf16>
+      %kh1 = vector.load %kc1[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k1 = vector.extf %kh1 : vector<8xf16> to vector<8xf32>
       %vo1 = index.add %ko1, %plane_stride : offset
-      %vc1 = buffer.view %arena[%vo1] : buffer -> view<2x32x8xf16>
-      %vh1 = vector.load %vc1[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc1 = buffer.view %arena[%vo1] : buffer -> view<1x32x8xf16>
+      %vh1 = vector.load %vc1[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v1 = vector.extf %vh1 : vector<8xf16> to vector<8xf32>
       %key2_raw = index.add %j, %c2u : index
       %okl2 = index.cmp uge, %key2_raw, %lo_abs : index
       %okh2 = index.cmp ult, %key2_raw, %hi_abs : index
       %ok2 = scalar.andi %okl2, %okh2 : i1
-      %kd2 = index.constant 2048 : offset
+      %kd2 = index.constant 1024 : offset
       %ko2 = index.add %kb_off, %kd2 : offset
-      %kc2 = buffer.view %arena[%ko2] : buffer -> view<2x32x8xf16>
-      %kh2 = vector.load %kc2[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc2 = buffer.view %arena[%ko2] : buffer -> view<1x32x8xf16>
+      %kh2 = vector.load %kc2[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k2 = vector.extf %kh2 : vector<8xf16> to vector<8xf32>
       %vo2 = index.add %ko2, %plane_stride : offset
-      %vc2 = buffer.view %arena[%vo2] : buffer -> view<2x32x8xf16>
-      %vh2 = vector.load %vc2[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc2 = buffer.view %arena[%vo2] : buffer -> view<1x32x8xf16>
+      %vh2 = vector.load %vc2[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v2 = vector.extf %vh2 : vector<8xf16> to vector<8xf32>
       %key3_raw = index.add %j, %c3u : index
       %okl3 = index.cmp uge, %key3_raw, %lo_abs : index
       %okh3 = index.cmp ult, %key3_raw, %hi_abs : index
       %ok3 = scalar.andi %okl3, %okh3 : i1
-      %kd3 = index.constant 3072 : offset
+      %kd3 = index.constant 1536 : offset
       %ko3 = index.add %kb_off, %kd3 : offset
-      %kc3 = buffer.view %arena[%ko3] : buffer -> view<2x32x8xf16>
-      %kh3 = vector.load %kc3[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc3 = buffer.view %arena[%ko3] : buffer -> view<1x32x8xf16>
+      %kh3 = vector.load %kc3[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k3 = vector.extf %kh3 : vector<8xf16> to vector<8xf32>
       %vo3 = index.add %ko3, %plane_stride : offset
-      %vc3 = buffer.view %arena[%vo3] : buffer -> view<2x32x8xf16>
-      %vh3 = vector.load %vc3[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc3 = buffer.view %arena[%vo3] : buffer -> view<1x32x8xf16>
+      %vh3 = vector.load %vc3[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v3 = vector.extf %vh3 : vector<8xf16> to vector<8xf32>
       %key4_raw = index.add %j, %c4u : index
       %okl4 = index.cmp uge, %key4_raw, %lo_abs : index
       %okh4 = index.cmp ult, %key4_raw, %hi_abs : index
       %ok4 = scalar.andi %okl4, %okh4 : i1
-      %kd4 = index.constant 4096 : offset
+      %kd4 = index.constant 2048 : offset
       %ko4 = index.add %kb_off, %kd4 : offset
-      %kc4 = buffer.view %arena[%ko4] : buffer -> view<2x32x8xf16>
-      %kh4 = vector.load %kc4[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc4 = buffer.view %arena[%ko4] : buffer -> view<1x32x8xf16>
+      %kh4 = vector.load %kc4[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k4 = vector.extf %kh4 : vector<8xf16> to vector<8xf32>
       %vo4 = index.add %ko4, %plane_stride : offset
-      %vc4 = buffer.view %arena[%vo4] : buffer -> view<2x32x8xf16>
-      %vh4 = vector.load %vc4[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc4 = buffer.view %arena[%vo4] : buffer -> view<1x32x8xf16>
+      %vh4 = vector.load %vc4[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v4 = vector.extf %vh4 : vector<8xf16> to vector<8xf32>
       %key5_raw = index.add %j, %c5u : index
       %okl5 = index.cmp uge, %key5_raw, %lo_abs : index
       %okh5 = index.cmp ult, %key5_raw, %hi_abs : index
       %ok5 = scalar.andi %okl5, %okh5 : i1
-      %kd5 = index.constant 5120 : offset
+      %kd5 = index.constant 2560 : offset
       %ko5 = index.add %kb_off, %kd5 : offset
-      %kc5 = buffer.view %arena[%ko5] : buffer -> view<2x32x8xf16>
-      %kh5 = vector.load %kc5[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc5 = buffer.view %arena[%ko5] : buffer -> view<1x32x8xf16>
+      %kh5 = vector.load %kc5[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k5 = vector.extf %kh5 : vector<8xf16> to vector<8xf32>
       %vo5 = index.add %ko5, %plane_stride : offset
-      %vc5 = buffer.view %arena[%vo5] : buffer -> view<2x32x8xf16>
-      %vh5 = vector.load %vc5[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc5 = buffer.view %arena[%vo5] : buffer -> view<1x32x8xf16>
+      %vh5 = vector.load %vc5[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v5 = vector.extf %vh5 : vector<8xf16> to vector<8xf32>
       %key6_raw = index.add %j, %c6u : index
       %okl6 = index.cmp uge, %key6_raw, %lo_abs : index
       %okh6 = index.cmp ult, %key6_raw, %hi_abs : index
       %ok6 = scalar.andi %okl6, %okh6 : i1
-      %kd6 = index.constant 6144 : offset
+      %kd6 = index.constant 3072 : offset
       %ko6 = index.add %kb_off, %kd6 : offset
-      %kc6 = buffer.view %arena[%ko6] : buffer -> view<2x32x8xf16>
-      %kh6 = vector.load %kc6[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc6 = buffer.view %arena[%ko6] : buffer -> view<1x32x8xf16>
+      %kh6 = vector.load %kc6[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k6 = vector.extf %kh6 : vector<8xf16> to vector<8xf32>
       %vo6 = index.add %ko6, %plane_stride : offset
-      %vc6 = buffer.view %arena[%vo6] : buffer -> view<2x32x8xf16>
-      %vh6 = vector.load %vc6[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc6 = buffer.view %arena[%vo6] : buffer -> view<1x32x8xf16>
+      %vh6 = vector.load %vc6[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v6 = vector.extf %vh6 : vector<8xf16> to vector<8xf32>
       %key7_raw = index.add %j, %c7u : index
       %okl7 = index.cmp uge, %key7_raw, %lo_abs : index
       %okh7 = index.cmp ult, %key7_raw, %hi_abs : index
       %ok7 = scalar.andi %okl7, %okh7 : i1
-      %kd7 = index.constant 7168 : offset
+      %kd7 = index.constant 3584 : offset
       %ko7 = index.add %kb_off, %kd7 : offset
-      %kc7 = buffer.view %arena[%ko7] : buffer -> view<2x32x8xf16>
-      %kh7 = vector.load %kc7[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc7 = buffer.view %arena[%ko7] : buffer -> view<1x32x8xf16>
+      %kh7 = vector.load %kc7[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k7 = vector.extf %kh7 : vector<8xf16> to vector<8xf32>
       %vo7 = index.add %ko7, %plane_stride : offset
-      %vc7 = buffer.view %arena[%vo7] : buffer -> view<2x32x8xf16>
-      %vh7 = vector.load %vc7[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc7 = buffer.view %arena[%vo7] : buffer -> view<1x32x8xf16>
+      %vh7 = vector.load %vc7[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v7 = vector.extf %vh7 : vector<8xf16> to vector<8xf32>
       %key8_raw = index.add %j, %c8u : index
       %okl8 = index.cmp uge, %key8_raw, %lo_abs : index
       %okh8 = index.cmp ult, %key8_raw, %hi_abs : index
       %ok8 = scalar.andi %okl8, %okh8 : i1
-      %kd8 = index.constant 8192 : offset
+      %kd8 = index.constant 4096 : offset
       %ko8 = index.add %kb_off, %kd8 : offset
-      %kc8 = buffer.view %arena[%ko8] : buffer -> view<2x32x8xf16>
-      %kh8 = vector.load %kc8[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc8 = buffer.view %arena[%ko8] : buffer -> view<1x32x8xf16>
+      %kh8 = vector.load %kc8[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k8 = vector.extf %kh8 : vector<8xf16> to vector<8xf32>
       %vo8 = index.add %ko8, %plane_stride : offset
-      %vc8 = buffer.view %arena[%vo8] : buffer -> view<2x32x8xf16>
-      %vh8 = vector.load %vc8[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc8 = buffer.view %arena[%vo8] : buffer -> view<1x32x8xf16>
+      %vh8 = vector.load %vc8[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v8 = vector.extf %vh8 : vector<8xf16> to vector<8xf32>
       %key9_raw = index.add %j, %c9u : index
       %okl9 = index.cmp uge, %key9_raw, %lo_abs : index
       %okh9 = index.cmp ult, %key9_raw, %hi_abs : index
       %ok9 = scalar.andi %okl9, %okh9 : i1
-      %kd9 = index.constant 9216 : offset
+      %kd9 = index.constant 4608 : offset
       %ko9 = index.add %kb_off, %kd9 : offset
-      %kc9 = buffer.view %arena[%ko9] : buffer -> view<2x32x8xf16>
-      %kh9 = vector.load %kc9[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc9 = buffer.view %arena[%ko9] : buffer -> view<1x32x8xf16>
+      %kh9 = vector.load %kc9[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k9 = vector.extf %kh9 : vector<8xf16> to vector<8xf32>
       %vo9 = index.add %ko9, %plane_stride : offset
-      %vc9 = buffer.view %arena[%vo9] : buffer -> view<2x32x8xf16>
-      %vh9 = vector.load %vc9[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc9 = buffer.view %arena[%vo9] : buffer -> view<1x32x8xf16>
+      %vh9 = vector.load %vc9[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v9 = vector.extf %vh9 : vector<8xf16> to vector<8xf32>
       %key10_raw = index.add %j, %c10u : index
       %okl10 = index.cmp uge, %key10_raw, %lo_abs : index
       %okh10 = index.cmp ult, %key10_raw, %hi_abs : index
       %ok10 = scalar.andi %okl10, %okh10 : i1
-      %kd10 = index.constant 10240 : offset
+      %kd10 = index.constant 5120 : offset
       %ko10 = index.add %kb_off, %kd10 : offset
-      %kc10 = buffer.view %arena[%ko10] : buffer -> view<2x32x8xf16>
-      %kh10 = vector.load %kc10[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc10 = buffer.view %arena[%ko10] : buffer -> view<1x32x8xf16>
+      %kh10 = vector.load %kc10[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k10 = vector.extf %kh10 : vector<8xf16> to vector<8xf32>
       %vo10 = index.add %ko10, %plane_stride : offset
-      %vc10 = buffer.view %arena[%vo10] : buffer -> view<2x32x8xf16>
-      %vh10 = vector.load %vc10[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc10 = buffer.view %arena[%vo10] : buffer -> view<1x32x8xf16>
+      %vh10 = vector.load %vc10[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v10 = vector.extf %vh10 : vector<8xf16> to vector<8xf32>
       %key11_raw = index.add %j, %c11u : index
       %okl11 = index.cmp uge, %key11_raw, %lo_abs : index
       %okh11 = index.cmp ult, %key11_raw, %hi_abs : index
       %ok11 = scalar.andi %okl11, %okh11 : i1
-      %kd11 = index.constant 11264 : offset
+      %kd11 = index.constant 5632 : offset
       %ko11 = index.add %kb_off, %kd11 : offset
-      %kc11 = buffer.view %arena[%ko11] : buffer -> view<2x32x8xf16>
-      %kh11 = vector.load %kc11[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc11 = buffer.view %arena[%ko11] : buffer -> view<1x32x8xf16>
+      %kh11 = vector.load %kc11[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k11 = vector.extf %kh11 : vector<8xf16> to vector<8xf32>
       %vo11 = index.add %ko11, %plane_stride : offset
-      %vc11 = buffer.view %arena[%vo11] : buffer -> view<2x32x8xf16>
-      %vh11 = vector.load %vc11[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc11 = buffer.view %arena[%vo11] : buffer -> view<1x32x8xf16>
+      %vh11 = vector.load %vc11[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v11 = vector.extf %vh11 : vector<8xf16> to vector<8xf32>
       %key12_raw = index.add %j, %c12u : index
       %okl12 = index.cmp uge, %key12_raw, %lo_abs : index
       %okh12 = index.cmp ult, %key12_raw, %hi_abs : index
       %ok12 = scalar.andi %okl12, %okh12 : i1
-      %kd12 = index.constant 12288 : offset
+      %kd12 = index.constant 6144 : offset
       %ko12 = index.add %kb_off, %kd12 : offset
-      %kc12 = buffer.view %arena[%ko12] : buffer -> view<2x32x8xf16>
-      %kh12 = vector.load %kc12[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc12 = buffer.view %arena[%ko12] : buffer -> view<1x32x8xf16>
+      %kh12 = vector.load %kc12[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k12 = vector.extf %kh12 : vector<8xf16> to vector<8xf32>
       %vo12 = index.add %ko12, %plane_stride : offset
-      %vc12 = buffer.view %arena[%vo12] : buffer -> view<2x32x8xf16>
-      %vh12 = vector.load %vc12[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc12 = buffer.view %arena[%vo12] : buffer -> view<1x32x8xf16>
+      %vh12 = vector.load %vc12[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v12 = vector.extf %vh12 : vector<8xf16> to vector<8xf32>
       %key13_raw = index.add %j, %c13u : index
       %okl13 = index.cmp uge, %key13_raw, %lo_abs : index
       %okh13 = index.cmp ult, %key13_raw, %hi_abs : index
       %ok13 = scalar.andi %okl13, %okh13 : i1
-      %kd13 = index.constant 13312 : offset
+      %kd13 = index.constant 6656 : offset
       %ko13 = index.add %kb_off, %kd13 : offset
-      %kc13 = buffer.view %arena[%ko13] : buffer -> view<2x32x8xf16>
-      %kh13 = vector.load %kc13[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc13 = buffer.view %arena[%ko13] : buffer -> view<1x32x8xf16>
+      %kh13 = vector.load %kc13[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k13 = vector.extf %kh13 : vector<8xf16> to vector<8xf32>
       %vo13 = index.add %ko13, %plane_stride : offset
-      %vc13 = buffer.view %arena[%vo13] : buffer -> view<2x32x8xf16>
-      %vh13 = vector.load %vc13[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc13 = buffer.view %arena[%vo13] : buffer -> view<1x32x8xf16>
+      %vh13 = vector.load %vc13[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v13 = vector.extf %vh13 : vector<8xf16> to vector<8xf32>
       %key14_raw = index.add %j, %c14u : index
       %okl14 = index.cmp uge, %key14_raw, %lo_abs : index
       %okh14 = index.cmp ult, %key14_raw, %hi_abs : index
       %ok14 = scalar.andi %okl14, %okh14 : i1
-      %kd14 = index.constant 14336 : offset
+      %kd14 = index.constant 7168 : offset
       %ko14 = index.add %kb_off, %kd14 : offset
-      %kc14 = buffer.view %arena[%ko14] : buffer -> view<2x32x8xf16>
-      %kh14 = vector.load %kc14[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc14 = buffer.view %arena[%ko14] : buffer -> view<1x32x8xf16>
+      %kh14 = vector.load %kc14[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k14 = vector.extf %kh14 : vector<8xf16> to vector<8xf32>
       %vo14 = index.add %ko14, %plane_stride : offset
-      %vc14 = buffer.view %arena[%vo14] : buffer -> view<2x32x8xf16>
-      %vh14 = vector.load %vc14[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc14 = buffer.view %arena[%vo14] : buffer -> view<1x32x8xf16>
+      %vh14 = vector.load %vc14[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v14 = vector.extf %vh14 : vector<8xf16> to vector<8xf32>
       %key15_raw = index.add %j, %c15u : index
       %okl15 = index.cmp uge, %key15_raw, %lo_abs : index
       %okh15 = index.cmp ult, %key15_raw, %hi_abs : index
       %ok15 = scalar.andi %okl15, %okh15 : i1
-      %kd15 = index.constant 15360 : offset
+      %kd15 = index.constant 7680 : offset
       %ko15 = index.add %kb_off, %kd15 : offset
-      %kc15 = buffer.view %arena[%ko15] : buffer -> view<2x32x8xf16>
-      %kh15 = vector.load %kc15[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc15 = buffer.view %arena[%ko15] : buffer -> view<1x32x8xf16>
+      %kh15 = vector.load %kc15[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k15 = vector.extf %kh15 : vector<8xf16> to vector<8xf32>
       %vo15 = index.add %ko15, %plane_stride : offset
-      %vc15 = buffer.view %arena[%vo15] : buffer -> view<2x32x8xf16>
-      %vh15 = vector.load %vc15[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc15 = buffer.view %arena[%vo15] : buffer -> view<1x32x8xf16>
+      %vh15 = vector.load %vc15[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v15 = vector.extf %vh15 : vector<8xf16> to vector<8xf32>
       %prod0 = vector.mulf %q4, %k0 : vector<8xf32>
       %part0 = vector.reduce<addf> %prod0, %zero_f : vector<8xf32>, f32
@@ -62073,7 +62102,7 @@ kernel.def export("g16_attention_split_listed_tp") @g16_attention_split_listed_t
     %k_plane = index.mul %layer, %c2 : index
     %v_plane = index.add %k_plane, %c1 : index
     // V of a position sits one plane (pool positions x 512 bytes) after its K.
-    %position_bytes_v = index.constant 1024 : offset
+    %position_bytes_v = index.constant 512 : offset
     %plane_stride = index.scale %pool, %position_bytes_v : index, offset -> offset
     %is_sliding = scalar.cmpi ne, %sliding, %c0_i32 : i32
     %far = index.cmp uge, %position, %window : index
@@ -62104,214 +62133,214 @@ kernel.def export("g16_attention_split_listed_tp") @g16_attention_split_listed_t
     %lo_q = index.div %lo_abs, %cU : index
     %lo_al = index.mul %lo_q, %cU : index
     %m_final, %l_final, %acc_final = scf.for %j = [%lo_al to %hi_abs step %cU](%m = %neg_big : f32, %l = %zero_f : f32, %acc = %zero4 : vector<8xf32>) -> (f32, f32, vector<8xf32>) {
-      %kb_off = func.call @g_kv_offset(%origins, %row, %j, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+      %kb_off = func.call @g_kv_offset_tp(%origins, %row, %j, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
       %key0_raw = index.add %j, %c0u : index
       %okl0 = index.cmp uge, %key0_raw, %lo_abs : index
       %okh0 = index.cmp ult, %key0_raw, %hi_abs : index
       %ok0 = scalar.andi %okl0, %okh0 : i1
       %kd0 = index.constant 0 : offset
       %ko0 = index.add %kb_off, %kd0 : offset
-      %kc0 = buffer.view %arena[%ko0] : buffer -> view<2x32x8xf16>
-      %kh0 = vector.load %kc0[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc0 = buffer.view %arena[%ko0] : buffer -> view<1x32x8xf16>
+      %kh0 = vector.load %kc0[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k0 = vector.extf %kh0 : vector<8xf16> to vector<8xf32>
       %vo0 = index.add %ko0, %plane_stride : offset
-      %vc0 = buffer.view %arena[%vo0] : buffer -> view<2x32x8xf16>
-      %vh0 = vector.load %vc0[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc0 = buffer.view %arena[%vo0] : buffer -> view<1x32x8xf16>
+      %vh0 = vector.load %vc0[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v0 = vector.extf %vh0 : vector<8xf16> to vector<8xf32>
       %key1_raw = index.add %j, %c1u : index
       %okl1 = index.cmp uge, %key1_raw, %lo_abs : index
       %okh1 = index.cmp ult, %key1_raw, %hi_abs : index
       %ok1 = scalar.andi %okl1, %okh1 : i1
-      %kd1 = index.constant 1024 : offset
+      %kd1 = index.constant 512 : offset
       %ko1 = index.add %kb_off, %kd1 : offset
-      %kc1 = buffer.view %arena[%ko1] : buffer -> view<2x32x8xf16>
-      %kh1 = vector.load %kc1[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc1 = buffer.view %arena[%ko1] : buffer -> view<1x32x8xf16>
+      %kh1 = vector.load %kc1[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k1 = vector.extf %kh1 : vector<8xf16> to vector<8xf32>
       %vo1 = index.add %ko1, %plane_stride : offset
-      %vc1 = buffer.view %arena[%vo1] : buffer -> view<2x32x8xf16>
-      %vh1 = vector.load %vc1[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc1 = buffer.view %arena[%vo1] : buffer -> view<1x32x8xf16>
+      %vh1 = vector.load %vc1[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v1 = vector.extf %vh1 : vector<8xf16> to vector<8xf32>
       %key2_raw = index.add %j, %c2u : index
       %okl2 = index.cmp uge, %key2_raw, %lo_abs : index
       %okh2 = index.cmp ult, %key2_raw, %hi_abs : index
       %ok2 = scalar.andi %okl2, %okh2 : i1
-      %kd2 = index.constant 2048 : offset
+      %kd2 = index.constant 1024 : offset
       %ko2 = index.add %kb_off, %kd2 : offset
-      %kc2 = buffer.view %arena[%ko2] : buffer -> view<2x32x8xf16>
-      %kh2 = vector.load %kc2[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc2 = buffer.view %arena[%ko2] : buffer -> view<1x32x8xf16>
+      %kh2 = vector.load %kc2[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k2 = vector.extf %kh2 : vector<8xf16> to vector<8xf32>
       %vo2 = index.add %ko2, %plane_stride : offset
-      %vc2 = buffer.view %arena[%vo2] : buffer -> view<2x32x8xf16>
-      %vh2 = vector.load %vc2[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc2 = buffer.view %arena[%vo2] : buffer -> view<1x32x8xf16>
+      %vh2 = vector.load %vc2[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v2 = vector.extf %vh2 : vector<8xf16> to vector<8xf32>
       %key3_raw = index.add %j, %c3u : index
       %okl3 = index.cmp uge, %key3_raw, %lo_abs : index
       %okh3 = index.cmp ult, %key3_raw, %hi_abs : index
       %ok3 = scalar.andi %okl3, %okh3 : i1
-      %kd3 = index.constant 3072 : offset
+      %kd3 = index.constant 1536 : offset
       %ko3 = index.add %kb_off, %kd3 : offset
-      %kc3 = buffer.view %arena[%ko3] : buffer -> view<2x32x8xf16>
-      %kh3 = vector.load %kc3[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc3 = buffer.view %arena[%ko3] : buffer -> view<1x32x8xf16>
+      %kh3 = vector.load %kc3[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k3 = vector.extf %kh3 : vector<8xf16> to vector<8xf32>
       %vo3 = index.add %ko3, %plane_stride : offset
-      %vc3 = buffer.view %arena[%vo3] : buffer -> view<2x32x8xf16>
-      %vh3 = vector.load %vc3[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc3 = buffer.view %arena[%vo3] : buffer -> view<1x32x8xf16>
+      %vh3 = vector.load %vc3[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v3 = vector.extf %vh3 : vector<8xf16> to vector<8xf32>
       %key4_raw = index.add %j, %c4u : index
       %okl4 = index.cmp uge, %key4_raw, %lo_abs : index
       %okh4 = index.cmp ult, %key4_raw, %hi_abs : index
       %ok4 = scalar.andi %okl4, %okh4 : i1
-      %kd4 = index.constant 4096 : offset
+      %kd4 = index.constant 2048 : offset
       %ko4 = index.add %kb_off, %kd4 : offset
-      %kc4 = buffer.view %arena[%ko4] : buffer -> view<2x32x8xf16>
-      %kh4 = vector.load %kc4[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc4 = buffer.view %arena[%ko4] : buffer -> view<1x32x8xf16>
+      %kh4 = vector.load %kc4[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k4 = vector.extf %kh4 : vector<8xf16> to vector<8xf32>
       %vo4 = index.add %ko4, %plane_stride : offset
-      %vc4 = buffer.view %arena[%vo4] : buffer -> view<2x32x8xf16>
-      %vh4 = vector.load %vc4[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc4 = buffer.view %arena[%vo4] : buffer -> view<1x32x8xf16>
+      %vh4 = vector.load %vc4[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v4 = vector.extf %vh4 : vector<8xf16> to vector<8xf32>
       %key5_raw = index.add %j, %c5u : index
       %okl5 = index.cmp uge, %key5_raw, %lo_abs : index
       %okh5 = index.cmp ult, %key5_raw, %hi_abs : index
       %ok5 = scalar.andi %okl5, %okh5 : i1
-      %kd5 = index.constant 5120 : offset
+      %kd5 = index.constant 2560 : offset
       %ko5 = index.add %kb_off, %kd5 : offset
-      %kc5 = buffer.view %arena[%ko5] : buffer -> view<2x32x8xf16>
-      %kh5 = vector.load %kc5[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc5 = buffer.view %arena[%ko5] : buffer -> view<1x32x8xf16>
+      %kh5 = vector.load %kc5[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k5 = vector.extf %kh5 : vector<8xf16> to vector<8xf32>
       %vo5 = index.add %ko5, %plane_stride : offset
-      %vc5 = buffer.view %arena[%vo5] : buffer -> view<2x32x8xf16>
-      %vh5 = vector.load %vc5[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc5 = buffer.view %arena[%vo5] : buffer -> view<1x32x8xf16>
+      %vh5 = vector.load %vc5[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v5 = vector.extf %vh5 : vector<8xf16> to vector<8xf32>
       %key6_raw = index.add %j, %c6u : index
       %okl6 = index.cmp uge, %key6_raw, %lo_abs : index
       %okh6 = index.cmp ult, %key6_raw, %hi_abs : index
       %ok6 = scalar.andi %okl6, %okh6 : i1
-      %kd6 = index.constant 6144 : offset
+      %kd6 = index.constant 3072 : offset
       %ko6 = index.add %kb_off, %kd6 : offset
-      %kc6 = buffer.view %arena[%ko6] : buffer -> view<2x32x8xf16>
-      %kh6 = vector.load %kc6[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc6 = buffer.view %arena[%ko6] : buffer -> view<1x32x8xf16>
+      %kh6 = vector.load %kc6[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k6 = vector.extf %kh6 : vector<8xf16> to vector<8xf32>
       %vo6 = index.add %ko6, %plane_stride : offset
-      %vc6 = buffer.view %arena[%vo6] : buffer -> view<2x32x8xf16>
-      %vh6 = vector.load %vc6[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc6 = buffer.view %arena[%vo6] : buffer -> view<1x32x8xf16>
+      %vh6 = vector.load %vc6[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v6 = vector.extf %vh6 : vector<8xf16> to vector<8xf32>
       %key7_raw = index.add %j, %c7u : index
       %okl7 = index.cmp uge, %key7_raw, %lo_abs : index
       %okh7 = index.cmp ult, %key7_raw, %hi_abs : index
       %ok7 = scalar.andi %okl7, %okh7 : i1
-      %kd7 = index.constant 7168 : offset
+      %kd7 = index.constant 3584 : offset
       %ko7 = index.add %kb_off, %kd7 : offset
-      %kc7 = buffer.view %arena[%ko7] : buffer -> view<2x32x8xf16>
-      %kh7 = vector.load %kc7[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc7 = buffer.view %arena[%ko7] : buffer -> view<1x32x8xf16>
+      %kh7 = vector.load %kc7[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k7 = vector.extf %kh7 : vector<8xf16> to vector<8xf32>
       %vo7 = index.add %ko7, %plane_stride : offset
-      %vc7 = buffer.view %arena[%vo7] : buffer -> view<2x32x8xf16>
-      %vh7 = vector.load %vc7[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc7 = buffer.view %arena[%vo7] : buffer -> view<1x32x8xf16>
+      %vh7 = vector.load %vc7[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v7 = vector.extf %vh7 : vector<8xf16> to vector<8xf32>
       %key8_raw = index.add %j, %c8u : index
       %okl8 = index.cmp uge, %key8_raw, %lo_abs : index
       %okh8 = index.cmp ult, %key8_raw, %hi_abs : index
       %ok8 = scalar.andi %okl8, %okh8 : i1
-      %kd8 = index.constant 8192 : offset
+      %kd8 = index.constant 4096 : offset
       %ko8 = index.add %kb_off, %kd8 : offset
-      %kc8 = buffer.view %arena[%ko8] : buffer -> view<2x32x8xf16>
-      %kh8 = vector.load %kc8[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc8 = buffer.view %arena[%ko8] : buffer -> view<1x32x8xf16>
+      %kh8 = vector.load %kc8[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k8 = vector.extf %kh8 : vector<8xf16> to vector<8xf32>
       %vo8 = index.add %ko8, %plane_stride : offset
-      %vc8 = buffer.view %arena[%vo8] : buffer -> view<2x32x8xf16>
-      %vh8 = vector.load %vc8[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc8 = buffer.view %arena[%vo8] : buffer -> view<1x32x8xf16>
+      %vh8 = vector.load %vc8[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v8 = vector.extf %vh8 : vector<8xf16> to vector<8xf32>
       %key9_raw = index.add %j, %c9u : index
       %okl9 = index.cmp uge, %key9_raw, %lo_abs : index
       %okh9 = index.cmp ult, %key9_raw, %hi_abs : index
       %ok9 = scalar.andi %okl9, %okh9 : i1
-      %kd9 = index.constant 9216 : offset
+      %kd9 = index.constant 4608 : offset
       %ko9 = index.add %kb_off, %kd9 : offset
-      %kc9 = buffer.view %arena[%ko9] : buffer -> view<2x32x8xf16>
-      %kh9 = vector.load %kc9[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc9 = buffer.view %arena[%ko9] : buffer -> view<1x32x8xf16>
+      %kh9 = vector.load %kc9[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k9 = vector.extf %kh9 : vector<8xf16> to vector<8xf32>
       %vo9 = index.add %ko9, %plane_stride : offset
-      %vc9 = buffer.view %arena[%vo9] : buffer -> view<2x32x8xf16>
-      %vh9 = vector.load %vc9[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc9 = buffer.view %arena[%vo9] : buffer -> view<1x32x8xf16>
+      %vh9 = vector.load %vc9[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v9 = vector.extf %vh9 : vector<8xf16> to vector<8xf32>
       %key10_raw = index.add %j, %c10u : index
       %okl10 = index.cmp uge, %key10_raw, %lo_abs : index
       %okh10 = index.cmp ult, %key10_raw, %hi_abs : index
       %ok10 = scalar.andi %okl10, %okh10 : i1
-      %kd10 = index.constant 10240 : offset
+      %kd10 = index.constant 5120 : offset
       %ko10 = index.add %kb_off, %kd10 : offset
-      %kc10 = buffer.view %arena[%ko10] : buffer -> view<2x32x8xf16>
-      %kh10 = vector.load %kc10[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc10 = buffer.view %arena[%ko10] : buffer -> view<1x32x8xf16>
+      %kh10 = vector.load %kc10[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k10 = vector.extf %kh10 : vector<8xf16> to vector<8xf32>
       %vo10 = index.add %ko10, %plane_stride : offset
-      %vc10 = buffer.view %arena[%vo10] : buffer -> view<2x32x8xf16>
-      %vh10 = vector.load %vc10[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc10 = buffer.view %arena[%vo10] : buffer -> view<1x32x8xf16>
+      %vh10 = vector.load %vc10[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v10 = vector.extf %vh10 : vector<8xf16> to vector<8xf32>
       %key11_raw = index.add %j, %c11u : index
       %okl11 = index.cmp uge, %key11_raw, %lo_abs : index
       %okh11 = index.cmp ult, %key11_raw, %hi_abs : index
       %ok11 = scalar.andi %okl11, %okh11 : i1
-      %kd11 = index.constant 11264 : offset
+      %kd11 = index.constant 5632 : offset
       %ko11 = index.add %kb_off, %kd11 : offset
-      %kc11 = buffer.view %arena[%ko11] : buffer -> view<2x32x8xf16>
-      %kh11 = vector.load %kc11[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc11 = buffer.view %arena[%ko11] : buffer -> view<1x32x8xf16>
+      %kh11 = vector.load %kc11[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k11 = vector.extf %kh11 : vector<8xf16> to vector<8xf32>
       %vo11 = index.add %ko11, %plane_stride : offset
-      %vc11 = buffer.view %arena[%vo11] : buffer -> view<2x32x8xf16>
-      %vh11 = vector.load %vc11[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc11 = buffer.view %arena[%vo11] : buffer -> view<1x32x8xf16>
+      %vh11 = vector.load %vc11[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v11 = vector.extf %vh11 : vector<8xf16> to vector<8xf32>
       %key12_raw = index.add %j, %c12u : index
       %okl12 = index.cmp uge, %key12_raw, %lo_abs : index
       %okh12 = index.cmp ult, %key12_raw, %hi_abs : index
       %ok12 = scalar.andi %okl12, %okh12 : i1
-      %kd12 = index.constant 12288 : offset
+      %kd12 = index.constant 6144 : offset
       %ko12 = index.add %kb_off, %kd12 : offset
-      %kc12 = buffer.view %arena[%ko12] : buffer -> view<2x32x8xf16>
-      %kh12 = vector.load %kc12[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc12 = buffer.view %arena[%ko12] : buffer -> view<1x32x8xf16>
+      %kh12 = vector.load %kc12[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k12 = vector.extf %kh12 : vector<8xf16> to vector<8xf32>
       %vo12 = index.add %ko12, %plane_stride : offset
-      %vc12 = buffer.view %arena[%vo12] : buffer -> view<2x32x8xf16>
-      %vh12 = vector.load %vc12[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc12 = buffer.view %arena[%vo12] : buffer -> view<1x32x8xf16>
+      %vh12 = vector.load %vc12[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v12 = vector.extf %vh12 : vector<8xf16> to vector<8xf32>
       %key13_raw = index.add %j, %c13u : index
       %okl13 = index.cmp uge, %key13_raw, %lo_abs : index
       %okh13 = index.cmp ult, %key13_raw, %hi_abs : index
       %ok13 = scalar.andi %okl13, %okh13 : i1
-      %kd13 = index.constant 13312 : offset
+      %kd13 = index.constant 6656 : offset
       %ko13 = index.add %kb_off, %kd13 : offset
-      %kc13 = buffer.view %arena[%ko13] : buffer -> view<2x32x8xf16>
-      %kh13 = vector.load %kc13[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc13 = buffer.view %arena[%ko13] : buffer -> view<1x32x8xf16>
+      %kh13 = vector.load %kc13[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k13 = vector.extf %kh13 : vector<8xf16> to vector<8xf32>
       %vo13 = index.add %ko13, %plane_stride : offset
-      %vc13 = buffer.view %arena[%vo13] : buffer -> view<2x32x8xf16>
-      %vh13 = vector.load %vc13[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc13 = buffer.view %arena[%vo13] : buffer -> view<1x32x8xf16>
+      %vh13 = vector.load %vc13[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v13 = vector.extf %vh13 : vector<8xf16> to vector<8xf32>
       %key14_raw = index.add %j, %c14u : index
       %okl14 = index.cmp uge, %key14_raw, %lo_abs : index
       %okh14 = index.cmp ult, %key14_raw, %hi_abs : index
       %ok14 = scalar.andi %okl14, %okh14 : i1
-      %kd14 = index.constant 14336 : offset
+      %kd14 = index.constant 7168 : offset
       %ko14 = index.add %kb_off, %kd14 : offset
-      %kc14 = buffer.view %arena[%ko14] : buffer -> view<2x32x8xf16>
-      %kh14 = vector.load %kc14[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc14 = buffer.view %arena[%ko14] : buffer -> view<1x32x8xf16>
+      %kh14 = vector.load %kc14[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k14 = vector.extf %kh14 : vector<8xf16> to vector<8xf32>
       %vo14 = index.add %ko14, %plane_stride : offset
-      %vc14 = buffer.view %arena[%vo14] : buffer -> view<2x32x8xf16>
-      %vh14 = vector.load %vc14[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc14 = buffer.view %arena[%vo14] : buffer -> view<1x32x8xf16>
+      %vh14 = vector.load %vc14[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v14 = vector.extf %vh14 : vector<8xf16> to vector<8xf32>
       %key15_raw = index.add %j, %c15u : index
       %okl15 = index.cmp uge, %key15_raw, %lo_abs : index
       %okh15 = index.cmp ult, %key15_raw, %hi_abs : index
       %ok15 = scalar.andi %okl15, %okh15 : i1
-      %kd15 = index.constant 15360 : offset
+      %kd15 = index.constant 7680 : offset
       %ko15 = index.add %kb_off, %kd15 : offset
-      %kc15 = buffer.view %arena[%ko15] : buffer -> view<2x32x8xf16>
-      %kh15 = vector.load %kc15[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc15 = buffer.view %arena[%ko15] : buffer -> view<1x32x8xf16>
+      %kh15 = vector.load %kc15[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k15 = vector.extf %kh15 : vector<8xf16> to vector<8xf32>
       %vo15 = index.add %ko15, %plane_stride : offset
-      %vc15 = buffer.view %arena[%vo15] : buffer -> view<2x32x8xf16>
-      %vh15 = vector.load %vc15[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc15 = buffer.view %arena[%vo15] : buffer -> view<1x32x8xf16>
+      %vh15 = vector.load %vc15[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v15 = vector.extf %vh15 : vector<8xf16> to vector<8xf32>
       %prod0 = vector.mulf %q4, %k0 : vector<8xf32>
       %part0 = vector.reduce<addf> %prod0, %zero_f : vector<8xf32>, f32
@@ -63639,7 +63668,7 @@ kernel.def export("llm_attn_compact") @llm_attn_compact(%tokens: index) {
 kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
-  %cblocks = index.constant 32 : index
+  %cblocks = index.constant 16 : index
   %cmany = index.constant 64 : index
   %few = index.cmp ult, %tokens, %cmany : index
   %cbsel = scf.select %few, %cblocks, %c1 : index
@@ -63656,7 +63685,11 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
   %c0_i32 = scalar.constant 0 : i32
   %zero_f = scalar.constant 0.0 : f32
   %one_f = scalar.constant 1.0 : f32
-  %cC = index.constant 8192 : index
+  %cC = index.constant 4096 : index
+  %own_shard = config.get @loom.shard : index
+  %own_block = index.constant 1024 : index
+  %own_pair = index.constant 2048 : index
+  %own_held = index.mul %own_shard, %own_block : index
   %c256 = index.constant 256 : index
   %info_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>
   %live32 = view.load %info_view[%token, 2] : view<[%tokens]x4xi32> -> i32
@@ -63666,12 +63699,12 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
     %span_bound = scalar.assume %span32 [range(%span32, 0, 8191)] : i32
     %span = index.cast %span_bound : i32 to index
     %active, %length, %start32, %row, %first = func.call @g_gdn_span(%metadata, %spans, %span) : (buffer, index, index) -> (i1, index, i32, index, index)
-    %layer_stride = index.constant 2195456 : offset
+    %layer_stride = index.constant 1097728 : offset
     %layer_bytes = index.scale %layer, %layer_stride : index, offset -> offset
     %reader, %writer, %fresh = func.call @g_gdn_slots(%origins, %row, %start32, %layer_bytes) : (buffer, index, i32, offset) -> (offset, offset, i1)
-    %history_skip = index.constant 2097152 : offset
+    %history_skip = index.constant 1048576 : offset
     %history_at = index.add %reader, %history_skip : offset
-    %hist_view = buffer.view %arena[%history_at] : buffer -> view<3x8192xf32>
+    %hist_view = buffer.view %arena[%history_at] : buffer -> view<3x4096xf32>
     %qkv_view = buffer.view %qkv[%zero] : buffer -> view<[%tokens]x8192xf32>
     %out_view = buffer.view %out[%zero] : buffer -> view<[%tokens]x8192xf32>
     %w_view = buffer.view %weight[%zero] : buffer -> view<8192x4xf32>
@@ -63682,7 +63715,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
     %cstart = index.add %thread, %cblk_off : index
     %cmany_b = index.constant 64 : index
     %few_b = index.cmp ult, %tokens, %cmany_b : index
-    %cbk = index.constant 32 : index
+    %cbk = index.constant 16 : index
     %cone = index.constant 1 : index
     %cbn = scf.select %few_b, %cbk, %cone : index
     %cstride = index.mul %cbn, %c256 : index
@@ -63693,8 +63726,14 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
       %cu0_o = index.mul %cu0_k, %cstride : index
       %cu0_c = index.add %c, %cu0_o : index
       %cu0_in = index.cmp ult, %cu0_c, %cC : index
+      %lb0 = index.div %cu0_c, %own_block : index
+      %lw0 = index.rem %cu0_c, %own_block : index
+      %gp0 = index.mul %lb0, %own_pair : index
+      %gh0 = index.add %gp0, %own_held : index
+      %gc0 = index.add %gh0, %lw0 : index
       %val_u0 = scf.if %cu0_in -> (f32) {
-        %ch_u0 = index.assume %cu0_c [range(%cu0_c, 0, 8191)] : index
+        %lc_u0 = index.assume %cu0_c [range(%cu0_c, 0, 4095)] : index
+        %ch_u0 = index.assume %gc0 [range(%gc0, 0, 8191)] : index
         %w0_u0 = view.load %w_view[%ch_u0, 0] : view<8192x4xf32> -> f32
         %back0_u0 = index.constant 3 : index
         %has_rel0_u0 = index.cmp uge, %rel, %back0_u0 : index
@@ -63712,7 +63751,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk0a_u0 = index.constant 0 : index
             %hk0b_u0 = index.add %hk0a_u0, %rel : index
             %hk0_u0 = index.assume %hk0b_u0 [range(%hk0b_u0, 0, 2)] : index
-            %hv0_u0 = view.load %hist_view[%hk0_u0, %ch_u0] : view<3x8192xf32> -> f32
+            %hv0_u0 = view.load %hist_view[%hk0_u0, %lc_u0] : view<3x4096xf32> -> f32
             scf.yield %hv0_u0 : f32
           }
           scf.yield %h0_u0 : f32
@@ -63735,7 +63774,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk1a_u0 = index.constant 1 : index
             %hk1b_u0 = index.add %hk1a_u0, %rel : index
             %hk1_u0 = index.assume %hk1b_u0 [range(%hk1b_u0, 0, 2)] : index
-            %hv1_u0 = view.load %hist_view[%hk1_u0, %ch_u0] : view<3x8192xf32> -> f32
+            %hv1_u0 = view.load %hist_view[%hk1_u0, %lc_u0] : view<3x4096xf32> -> f32
             scf.yield %hv1_u0 : f32
           }
           scf.yield %h1_u0 : f32
@@ -63758,7 +63797,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk2a_u0 = index.constant 2 : index
             %hk2b_u0 = index.add %hk2a_u0, %rel : index
             %hk2_u0 = index.assume %hk2b_u0 [range(%hk2b_u0, 0, 2)] : index
-            %hv2_u0 = view.load %hist_view[%hk2_u0, %ch_u0] : view<3x8192xf32> -> f32
+            %hv2_u0 = view.load %hist_view[%hk2_u0, %lc_u0] : view<3x4096xf32> -> f32
             scf.yield %hv2_u0 : f32
           }
           scf.yield %h2_u0 : f32
@@ -63781,7 +63820,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk3a_u0 = index.constant 3 : index
             %hk3b_u0 = index.add %hk3a_u0, %rel : index
             %hk3_u0 = index.assume %hk3b_u0 [range(%hk3b_u0, 0, 2)] : index
-            %hv3_u0 = view.load %hist_view[%hk3_u0, %ch_u0] : view<3x8192xf32> -> f32
+            %hv3_u0 = view.load %hist_view[%hk3_u0, %lc_u0] : view<3x4096xf32> -> f32
             scf.yield %hv3_u0 : f32
           }
           scf.yield %h3_u0 : f32
@@ -63797,8 +63836,14 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
       %cu1_o = index.mul %cu1_k, %cstride : index
       %cu1_c = index.add %c, %cu1_o : index
       %cu1_in = index.cmp ult, %cu1_c, %cC : index
+      %lb1 = index.div %cu1_c, %own_block : index
+      %lw1 = index.rem %cu1_c, %own_block : index
+      %gp1 = index.mul %lb1, %own_pair : index
+      %gh1 = index.add %gp1, %own_held : index
+      %gc1 = index.add %gh1, %lw1 : index
       %val_u1 = scf.if %cu1_in -> (f32) {
-        %ch_u1 = index.assume %cu1_c [range(%cu1_c, 0, 8191)] : index
+        %lc_u1 = index.assume %cu1_c [range(%cu1_c, 0, 4095)] : index
+        %ch_u1 = index.assume %gc1 [range(%gc1, 0, 8191)] : index
         %w0_u1 = view.load %w_view[%ch_u1, 0] : view<8192x4xf32> -> f32
         %back0_u1 = index.constant 3 : index
         %has_rel0_u1 = index.cmp uge, %rel, %back0_u1 : index
@@ -63816,7 +63861,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk0a_u1 = index.constant 0 : index
             %hk0b_u1 = index.add %hk0a_u1, %rel : index
             %hk0_u1 = index.assume %hk0b_u1 [range(%hk0b_u1, 0, 2)] : index
-            %hv0_u1 = view.load %hist_view[%hk0_u1, %ch_u1] : view<3x8192xf32> -> f32
+            %hv0_u1 = view.load %hist_view[%hk0_u1, %lc_u1] : view<3x4096xf32> -> f32
             scf.yield %hv0_u1 : f32
           }
           scf.yield %h0_u1 : f32
@@ -63839,7 +63884,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk1a_u1 = index.constant 1 : index
             %hk1b_u1 = index.add %hk1a_u1, %rel : index
             %hk1_u1 = index.assume %hk1b_u1 [range(%hk1b_u1, 0, 2)] : index
-            %hv1_u1 = view.load %hist_view[%hk1_u1, %ch_u1] : view<3x8192xf32> -> f32
+            %hv1_u1 = view.load %hist_view[%hk1_u1, %lc_u1] : view<3x4096xf32> -> f32
             scf.yield %hv1_u1 : f32
           }
           scf.yield %h1_u1 : f32
@@ -63862,7 +63907,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk2a_u1 = index.constant 2 : index
             %hk2b_u1 = index.add %hk2a_u1, %rel : index
             %hk2_u1 = index.assume %hk2b_u1 [range(%hk2b_u1, 0, 2)] : index
-            %hv2_u1 = view.load %hist_view[%hk2_u1, %ch_u1] : view<3x8192xf32> -> f32
+            %hv2_u1 = view.load %hist_view[%hk2_u1, %lc_u1] : view<3x4096xf32> -> f32
             scf.yield %hv2_u1 : f32
           }
           scf.yield %h2_u1 : f32
@@ -63885,7 +63930,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk3a_u1 = index.constant 3 : index
             %hk3b_u1 = index.add %hk3a_u1, %rel : index
             %hk3_u1 = index.assume %hk3b_u1 [range(%hk3b_u1, 0, 2)] : index
-            %hv3_u1 = view.load %hist_view[%hk3_u1, %ch_u1] : view<3x8192xf32> -> f32
+            %hv3_u1 = view.load %hist_view[%hk3_u1, %lc_u1] : view<3x4096xf32> -> f32
             scf.yield %hv3_u1 : f32
           }
           scf.yield %h3_u1 : f32
@@ -63901,8 +63946,14 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
       %cu2_o = index.mul %cu2_k, %cstride : index
       %cu2_c = index.add %c, %cu2_o : index
       %cu2_in = index.cmp ult, %cu2_c, %cC : index
+      %lb2 = index.div %cu2_c, %own_block : index
+      %lw2 = index.rem %cu2_c, %own_block : index
+      %gp2 = index.mul %lb2, %own_pair : index
+      %gh2 = index.add %gp2, %own_held : index
+      %gc2 = index.add %gh2, %lw2 : index
       %val_u2 = scf.if %cu2_in -> (f32) {
-        %ch_u2 = index.assume %cu2_c [range(%cu2_c, 0, 8191)] : index
+        %lc_u2 = index.assume %cu2_c [range(%cu2_c, 0, 4095)] : index
+        %ch_u2 = index.assume %gc2 [range(%gc2, 0, 8191)] : index
         %w0_u2 = view.load %w_view[%ch_u2, 0] : view<8192x4xf32> -> f32
         %back0_u2 = index.constant 3 : index
         %has_rel0_u2 = index.cmp uge, %rel, %back0_u2 : index
@@ -63920,7 +63971,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk0a_u2 = index.constant 0 : index
             %hk0b_u2 = index.add %hk0a_u2, %rel : index
             %hk0_u2 = index.assume %hk0b_u2 [range(%hk0b_u2, 0, 2)] : index
-            %hv0_u2 = view.load %hist_view[%hk0_u2, %ch_u2] : view<3x8192xf32> -> f32
+            %hv0_u2 = view.load %hist_view[%hk0_u2, %lc_u2] : view<3x4096xf32> -> f32
             scf.yield %hv0_u2 : f32
           }
           scf.yield %h0_u2 : f32
@@ -63943,7 +63994,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk1a_u2 = index.constant 1 : index
             %hk1b_u2 = index.add %hk1a_u2, %rel : index
             %hk1_u2 = index.assume %hk1b_u2 [range(%hk1b_u2, 0, 2)] : index
-            %hv1_u2 = view.load %hist_view[%hk1_u2, %ch_u2] : view<3x8192xf32> -> f32
+            %hv1_u2 = view.load %hist_view[%hk1_u2, %lc_u2] : view<3x4096xf32> -> f32
             scf.yield %hv1_u2 : f32
           }
           scf.yield %h1_u2 : f32
@@ -63966,7 +64017,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk2a_u2 = index.constant 2 : index
             %hk2b_u2 = index.add %hk2a_u2, %rel : index
             %hk2_u2 = index.assume %hk2b_u2 [range(%hk2b_u2, 0, 2)] : index
-            %hv2_u2 = view.load %hist_view[%hk2_u2, %ch_u2] : view<3x8192xf32> -> f32
+            %hv2_u2 = view.load %hist_view[%hk2_u2, %lc_u2] : view<3x4096xf32> -> f32
             scf.yield %hv2_u2 : f32
           }
           scf.yield %h2_u2 : f32
@@ -63989,7 +64040,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk3a_u2 = index.constant 3 : index
             %hk3b_u2 = index.add %hk3a_u2, %rel : index
             %hk3_u2 = index.assume %hk3b_u2 [range(%hk3b_u2, 0, 2)] : index
-            %hv3_u2 = view.load %hist_view[%hk3_u2, %ch_u2] : view<3x8192xf32> -> f32
+            %hv3_u2 = view.load %hist_view[%hk3_u2, %lc_u2] : view<3x4096xf32> -> f32
             scf.yield %hv3_u2 : f32
           }
           scf.yield %h3_u2 : f32
@@ -64005,8 +64056,14 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
       %cu3_o = index.mul %cu3_k, %cstride : index
       %cu3_c = index.add %c, %cu3_o : index
       %cu3_in = index.cmp ult, %cu3_c, %cC : index
+      %lb3 = index.div %cu3_c, %own_block : index
+      %lw3 = index.rem %cu3_c, %own_block : index
+      %gp3 = index.mul %lb3, %own_pair : index
+      %gh3 = index.add %gp3, %own_held : index
+      %gc3 = index.add %gh3, %lw3 : index
       %val_u3 = scf.if %cu3_in -> (f32) {
-        %ch_u3 = index.assume %cu3_c [range(%cu3_c, 0, 8191)] : index
+        %lc_u3 = index.assume %cu3_c [range(%cu3_c, 0, 4095)] : index
+        %ch_u3 = index.assume %gc3 [range(%gc3, 0, 8191)] : index
         %w0_u3 = view.load %w_view[%ch_u3, 0] : view<8192x4xf32> -> f32
         %back0_u3 = index.constant 3 : index
         %has_rel0_u3 = index.cmp uge, %rel, %back0_u3 : index
@@ -64024,7 +64081,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk0a_u3 = index.constant 0 : index
             %hk0b_u3 = index.add %hk0a_u3, %rel : index
             %hk0_u3 = index.assume %hk0b_u3 [range(%hk0b_u3, 0, 2)] : index
-            %hv0_u3 = view.load %hist_view[%hk0_u3, %ch_u3] : view<3x8192xf32> -> f32
+            %hv0_u3 = view.load %hist_view[%hk0_u3, %lc_u3] : view<3x4096xf32> -> f32
             scf.yield %hv0_u3 : f32
           }
           scf.yield %h0_u3 : f32
@@ -64047,7 +64104,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk1a_u3 = index.constant 1 : index
             %hk1b_u3 = index.add %hk1a_u3, %rel : index
             %hk1_u3 = index.assume %hk1b_u3 [range(%hk1b_u3, 0, 2)] : index
-            %hv1_u3 = view.load %hist_view[%hk1_u3, %ch_u3] : view<3x8192xf32> -> f32
+            %hv1_u3 = view.load %hist_view[%hk1_u3, %lc_u3] : view<3x4096xf32> -> f32
             scf.yield %hv1_u3 : f32
           }
           scf.yield %h1_u3 : f32
@@ -64070,7 +64127,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk2a_u3 = index.constant 2 : index
             %hk2b_u3 = index.add %hk2a_u3, %rel : index
             %hk2_u3 = index.assume %hk2b_u3 [range(%hk2b_u3, 0, 2)] : index
-            %hv2_u3 = view.load %hist_view[%hk2_u3, %ch_u3] : view<3x8192xf32> -> f32
+            %hv2_u3 = view.load %hist_view[%hk2_u3, %lc_u3] : view<3x4096xf32> -> f32
             scf.yield %hv2_u3 : f32
           }
           scf.yield %h2_u3 : f32
@@ -64093,7 +64150,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk3a_u3 = index.constant 3 : index
             %hk3b_u3 = index.add %hk3a_u3, %rel : index
             %hk3_u3 = index.assume %hk3b_u3 [range(%hk3b_u3, 0, 2)] : index
-            %hv3_u3 = view.load %hist_view[%hk3_u3, %ch_u3] : view<3x8192xf32> -> f32
+            %hv3_u3 = view.load %hist_view[%hk3_u3, %lc_u3] : view<3x4096xf32> -> f32
             scf.yield %hv3_u3 : f32
           }
           scf.yield %h3_u3 : f32
@@ -64109,8 +64166,14 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
       %cu4_o = index.mul %cu4_k, %cstride : index
       %cu4_c = index.add %c, %cu4_o : index
       %cu4_in = index.cmp ult, %cu4_c, %cC : index
+      %lb4 = index.div %cu4_c, %own_block : index
+      %lw4 = index.rem %cu4_c, %own_block : index
+      %gp4 = index.mul %lb4, %own_pair : index
+      %gh4 = index.add %gp4, %own_held : index
+      %gc4 = index.add %gh4, %lw4 : index
       %val_u4 = scf.if %cu4_in -> (f32) {
-        %ch_u4 = index.assume %cu4_c [range(%cu4_c, 0, 8191)] : index
+        %lc_u4 = index.assume %cu4_c [range(%cu4_c, 0, 4095)] : index
+        %ch_u4 = index.assume %gc4 [range(%gc4, 0, 8191)] : index
         %w0_u4 = view.load %w_view[%ch_u4, 0] : view<8192x4xf32> -> f32
         %back0_u4 = index.constant 3 : index
         %has_rel0_u4 = index.cmp uge, %rel, %back0_u4 : index
@@ -64128,7 +64191,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk0a_u4 = index.constant 0 : index
             %hk0b_u4 = index.add %hk0a_u4, %rel : index
             %hk0_u4 = index.assume %hk0b_u4 [range(%hk0b_u4, 0, 2)] : index
-            %hv0_u4 = view.load %hist_view[%hk0_u4, %ch_u4] : view<3x8192xf32> -> f32
+            %hv0_u4 = view.load %hist_view[%hk0_u4, %lc_u4] : view<3x4096xf32> -> f32
             scf.yield %hv0_u4 : f32
           }
           scf.yield %h0_u4 : f32
@@ -64151,7 +64214,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk1a_u4 = index.constant 1 : index
             %hk1b_u4 = index.add %hk1a_u4, %rel : index
             %hk1_u4 = index.assume %hk1b_u4 [range(%hk1b_u4, 0, 2)] : index
-            %hv1_u4 = view.load %hist_view[%hk1_u4, %ch_u4] : view<3x8192xf32> -> f32
+            %hv1_u4 = view.load %hist_view[%hk1_u4, %lc_u4] : view<3x4096xf32> -> f32
             scf.yield %hv1_u4 : f32
           }
           scf.yield %h1_u4 : f32
@@ -64174,7 +64237,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk2a_u4 = index.constant 2 : index
             %hk2b_u4 = index.add %hk2a_u4, %rel : index
             %hk2_u4 = index.assume %hk2b_u4 [range(%hk2b_u4, 0, 2)] : index
-            %hv2_u4 = view.load %hist_view[%hk2_u4, %ch_u4] : view<3x8192xf32> -> f32
+            %hv2_u4 = view.load %hist_view[%hk2_u4, %lc_u4] : view<3x4096xf32> -> f32
             scf.yield %hv2_u4 : f32
           }
           scf.yield %h2_u4 : f32
@@ -64197,7 +64260,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk3a_u4 = index.constant 3 : index
             %hk3b_u4 = index.add %hk3a_u4, %rel : index
             %hk3_u4 = index.assume %hk3b_u4 [range(%hk3b_u4, 0, 2)] : index
-            %hv3_u4 = view.load %hist_view[%hk3_u4, %ch_u4] : view<3x8192xf32> -> f32
+            %hv3_u4 = view.load %hist_view[%hk3_u4, %lc_u4] : view<3x4096xf32> -> f32
             scf.yield %hv3_u4 : f32
           }
           scf.yield %h3_u4 : f32
@@ -64213,8 +64276,14 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
       %cu5_o = index.mul %cu5_k, %cstride : index
       %cu5_c = index.add %c, %cu5_o : index
       %cu5_in = index.cmp ult, %cu5_c, %cC : index
+      %lb5 = index.div %cu5_c, %own_block : index
+      %lw5 = index.rem %cu5_c, %own_block : index
+      %gp5 = index.mul %lb5, %own_pair : index
+      %gh5 = index.add %gp5, %own_held : index
+      %gc5 = index.add %gh5, %lw5 : index
       %val_u5 = scf.if %cu5_in -> (f32) {
-        %ch_u5 = index.assume %cu5_c [range(%cu5_c, 0, 8191)] : index
+        %lc_u5 = index.assume %cu5_c [range(%cu5_c, 0, 4095)] : index
+        %ch_u5 = index.assume %gc5 [range(%gc5, 0, 8191)] : index
         %w0_u5 = view.load %w_view[%ch_u5, 0] : view<8192x4xf32> -> f32
         %back0_u5 = index.constant 3 : index
         %has_rel0_u5 = index.cmp uge, %rel, %back0_u5 : index
@@ -64232,7 +64301,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk0a_u5 = index.constant 0 : index
             %hk0b_u5 = index.add %hk0a_u5, %rel : index
             %hk0_u5 = index.assume %hk0b_u5 [range(%hk0b_u5, 0, 2)] : index
-            %hv0_u5 = view.load %hist_view[%hk0_u5, %ch_u5] : view<3x8192xf32> -> f32
+            %hv0_u5 = view.load %hist_view[%hk0_u5, %lc_u5] : view<3x4096xf32> -> f32
             scf.yield %hv0_u5 : f32
           }
           scf.yield %h0_u5 : f32
@@ -64255,7 +64324,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk1a_u5 = index.constant 1 : index
             %hk1b_u5 = index.add %hk1a_u5, %rel : index
             %hk1_u5 = index.assume %hk1b_u5 [range(%hk1b_u5, 0, 2)] : index
-            %hv1_u5 = view.load %hist_view[%hk1_u5, %ch_u5] : view<3x8192xf32> -> f32
+            %hv1_u5 = view.load %hist_view[%hk1_u5, %lc_u5] : view<3x4096xf32> -> f32
             scf.yield %hv1_u5 : f32
           }
           scf.yield %h1_u5 : f32
@@ -64278,7 +64347,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk2a_u5 = index.constant 2 : index
             %hk2b_u5 = index.add %hk2a_u5, %rel : index
             %hk2_u5 = index.assume %hk2b_u5 [range(%hk2b_u5, 0, 2)] : index
-            %hv2_u5 = view.load %hist_view[%hk2_u5, %ch_u5] : view<3x8192xf32> -> f32
+            %hv2_u5 = view.load %hist_view[%hk2_u5, %lc_u5] : view<3x4096xf32> -> f32
             scf.yield %hv2_u5 : f32
           }
           scf.yield %h2_u5 : f32
@@ -64301,7 +64370,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk3a_u5 = index.constant 3 : index
             %hk3b_u5 = index.add %hk3a_u5, %rel : index
             %hk3_u5 = index.assume %hk3b_u5 [range(%hk3b_u5, 0, 2)] : index
-            %hv3_u5 = view.load %hist_view[%hk3_u5, %ch_u5] : view<3x8192xf32> -> f32
+            %hv3_u5 = view.load %hist_view[%hk3_u5, %lc_u5] : view<3x4096xf32> -> f32
             scf.yield %hv3_u5 : f32
           }
           scf.yield %h3_u5 : f32
@@ -64317,8 +64386,14 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
       %cu6_o = index.mul %cu6_k, %cstride : index
       %cu6_c = index.add %c, %cu6_o : index
       %cu6_in = index.cmp ult, %cu6_c, %cC : index
+      %lb6 = index.div %cu6_c, %own_block : index
+      %lw6 = index.rem %cu6_c, %own_block : index
+      %gp6 = index.mul %lb6, %own_pair : index
+      %gh6 = index.add %gp6, %own_held : index
+      %gc6 = index.add %gh6, %lw6 : index
       %val_u6 = scf.if %cu6_in -> (f32) {
-        %ch_u6 = index.assume %cu6_c [range(%cu6_c, 0, 8191)] : index
+        %lc_u6 = index.assume %cu6_c [range(%cu6_c, 0, 4095)] : index
+        %ch_u6 = index.assume %gc6 [range(%gc6, 0, 8191)] : index
         %w0_u6 = view.load %w_view[%ch_u6, 0] : view<8192x4xf32> -> f32
         %back0_u6 = index.constant 3 : index
         %has_rel0_u6 = index.cmp uge, %rel, %back0_u6 : index
@@ -64336,7 +64411,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk0a_u6 = index.constant 0 : index
             %hk0b_u6 = index.add %hk0a_u6, %rel : index
             %hk0_u6 = index.assume %hk0b_u6 [range(%hk0b_u6, 0, 2)] : index
-            %hv0_u6 = view.load %hist_view[%hk0_u6, %ch_u6] : view<3x8192xf32> -> f32
+            %hv0_u6 = view.load %hist_view[%hk0_u6, %lc_u6] : view<3x4096xf32> -> f32
             scf.yield %hv0_u6 : f32
           }
           scf.yield %h0_u6 : f32
@@ -64359,7 +64434,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk1a_u6 = index.constant 1 : index
             %hk1b_u6 = index.add %hk1a_u6, %rel : index
             %hk1_u6 = index.assume %hk1b_u6 [range(%hk1b_u6, 0, 2)] : index
-            %hv1_u6 = view.load %hist_view[%hk1_u6, %ch_u6] : view<3x8192xf32> -> f32
+            %hv1_u6 = view.load %hist_view[%hk1_u6, %lc_u6] : view<3x4096xf32> -> f32
             scf.yield %hv1_u6 : f32
           }
           scf.yield %h1_u6 : f32
@@ -64382,7 +64457,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk2a_u6 = index.constant 2 : index
             %hk2b_u6 = index.add %hk2a_u6, %rel : index
             %hk2_u6 = index.assume %hk2b_u6 [range(%hk2b_u6, 0, 2)] : index
-            %hv2_u6 = view.load %hist_view[%hk2_u6, %ch_u6] : view<3x8192xf32> -> f32
+            %hv2_u6 = view.load %hist_view[%hk2_u6, %lc_u6] : view<3x4096xf32> -> f32
             scf.yield %hv2_u6 : f32
           }
           scf.yield %h2_u6 : f32
@@ -64405,7 +64480,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk3a_u6 = index.constant 3 : index
             %hk3b_u6 = index.add %hk3a_u6, %rel : index
             %hk3_u6 = index.assume %hk3b_u6 [range(%hk3b_u6, 0, 2)] : index
-            %hv3_u6 = view.load %hist_view[%hk3_u6, %ch_u6] : view<3x8192xf32> -> f32
+            %hv3_u6 = view.load %hist_view[%hk3_u6, %lc_u6] : view<3x4096xf32> -> f32
             scf.yield %hv3_u6 : f32
           }
           scf.yield %h3_u6 : f32
@@ -64421,8 +64496,14 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
       %cu7_o = index.mul %cu7_k, %cstride : index
       %cu7_c = index.add %c, %cu7_o : index
       %cu7_in = index.cmp ult, %cu7_c, %cC : index
+      %lb7 = index.div %cu7_c, %own_block : index
+      %lw7 = index.rem %cu7_c, %own_block : index
+      %gp7 = index.mul %lb7, %own_pair : index
+      %gh7 = index.add %gp7, %own_held : index
+      %gc7 = index.add %gh7, %lw7 : index
       %val_u7 = scf.if %cu7_in -> (f32) {
-        %ch_u7 = index.assume %cu7_c [range(%cu7_c, 0, 8191)] : index
+        %lc_u7 = index.assume %cu7_c [range(%cu7_c, 0, 4095)] : index
+        %ch_u7 = index.assume %gc7 [range(%gc7, 0, 8191)] : index
         %w0_u7 = view.load %w_view[%ch_u7, 0] : view<8192x4xf32> -> f32
         %back0_u7 = index.constant 3 : index
         %has_rel0_u7 = index.cmp uge, %rel, %back0_u7 : index
@@ -64440,7 +64521,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk0a_u7 = index.constant 0 : index
             %hk0b_u7 = index.add %hk0a_u7, %rel : index
             %hk0_u7 = index.assume %hk0b_u7 [range(%hk0b_u7, 0, 2)] : index
-            %hv0_u7 = view.load %hist_view[%hk0_u7, %ch_u7] : view<3x8192xf32> -> f32
+            %hv0_u7 = view.load %hist_view[%hk0_u7, %lc_u7] : view<3x4096xf32> -> f32
             scf.yield %hv0_u7 : f32
           }
           scf.yield %h0_u7 : f32
@@ -64463,7 +64544,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk1a_u7 = index.constant 1 : index
             %hk1b_u7 = index.add %hk1a_u7, %rel : index
             %hk1_u7 = index.assume %hk1b_u7 [range(%hk1b_u7, 0, 2)] : index
-            %hv1_u7 = view.load %hist_view[%hk1_u7, %ch_u7] : view<3x8192xf32> -> f32
+            %hv1_u7 = view.load %hist_view[%hk1_u7, %lc_u7] : view<3x4096xf32> -> f32
             scf.yield %hv1_u7 : f32
           }
           scf.yield %h1_u7 : f32
@@ -64486,7 +64567,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk2a_u7 = index.constant 2 : index
             %hk2b_u7 = index.add %hk2a_u7, %rel : index
             %hk2_u7 = index.assume %hk2b_u7 [range(%hk2b_u7, 0, 2)] : index
-            %hv2_u7 = view.load %hist_view[%hk2_u7, %ch_u7] : view<3x8192xf32> -> f32
+            %hv2_u7 = view.load %hist_view[%hk2_u7, %lc_u7] : view<3x4096xf32> -> f32
             scf.yield %hv2_u7 : f32
           }
           scf.yield %h2_u7 : f32
@@ -64509,7 +64590,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
             %hk3a_u7 = index.constant 3 : index
             %hk3b_u7 = index.add %hk3a_u7, %rel : index
             %hk3_u7 = index.assume %hk3b_u7 [range(%hk3b_u7, 0, 2)] : index
-            %hv3_u7 = view.load %hist_view[%hk3_u7, %ch_u7] : view<3x8192xf32> -> f32
+            %hv3_u7 = view.load %hist_view[%hk3_u7, %lc_u7] : view<3x4096xf32> -> f32
             scf.yield %hv3_u7 : f32
           }
           scf.yield %h3_u7 : f32
@@ -64522,35 +64603,35 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
         scf.yield %zero_f : f32
       }
       scf.if %cu0_in {
-        %cs0 = index.assume %cu0_c [range(%cu0_c, 0, 8191)] : index
+        %cs0 = index.assume %gc0 [range(%gc0, 0, 8191)] : index
         view.store %val_u0, %out_view[%token, %cs0] : f32, view<[%tokens]x8192xf32>
       }
       scf.if %cu1_in {
-        %cs1 = index.assume %cu1_c [range(%cu1_c, 0, 8191)] : index
+        %cs1 = index.assume %gc1 [range(%gc1, 0, 8191)] : index
         view.store %val_u1, %out_view[%token, %cs1] : f32, view<[%tokens]x8192xf32>
       }
       scf.if %cu2_in {
-        %cs2 = index.assume %cu2_c [range(%cu2_c, 0, 8191)] : index
+        %cs2 = index.assume %gc2 [range(%gc2, 0, 8191)] : index
         view.store %val_u2, %out_view[%token, %cs2] : f32, view<[%tokens]x8192xf32>
       }
       scf.if %cu3_in {
-        %cs3 = index.assume %cu3_c [range(%cu3_c, 0, 8191)] : index
+        %cs3 = index.assume %gc3 [range(%gc3, 0, 8191)] : index
         view.store %val_u3, %out_view[%token, %cs3] : f32, view<[%tokens]x8192xf32>
       }
       scf.if %cu4_in {
-        %cs4 = index.assume %cu4_c [range(%cu4_c, 0, 8191)] : index
+        %cs4 = index.assume %gc4 [range(%gc4, 0, 8191)] : index
         view.store %val_u4, %out_view[%token, %cs4] : f32, view<[%tokens]x8192xf32>
       }
       scf.if %cu5_in {
-        %cs5 = index.assume %cu5_c [range(%cu5_c, 0, 8191)] : index
+        %cs5 = index.assume %gc5 [range(%gc5, 0, 8191)] : index
         view.store %val_u5, %out_view[%token, %cs5] : f32, view<[%tokens]x8192xf32>
       }
       scf.if %cu6_in {
-        %cs6 = index.assume %cu6_c [range(%cu6_c, 0, 8191)] : index
+        %cs6 = index.assume %gc6 [range(%gc6, 0, 8191)] : index
         view.store %val_u6, %out_view[%token, %cs6] : f32, view<[%tokens]x8192xf32>
       }
       scf.if %cu7_in {
-        %cs7 = index.assume %cu7_c [range(%cu7_c, 0, 8191)] : index
+        %cs7 = index.assume %gc7 [range(%gc7, 0, 8191)] : index
         view.store %val_u7, %out_view[%token, %cs7] : f32, view<[%tokens]x8192xf32>
       }
     }
@@ -64562,7 +64643,7 @@ kernel.def export("g_gdn_conv") @g_gdn_conv(%tokens: index) {
 kernel.def export("g_gdn_conv_commit") @g_gdn_conv_commit(%spans: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
-  %cblocks = index.constant 32 : index
+  %cblocks = index.constant 16 : index
   kernel.launch.config workgroups(%spans, %cblocks, %c1) workgroup_size(%c256, %c1, %c1) : index
 } launch(%tokens_arg: index, %spans_arg: index, %layer_arg: index, %metadata: buffer, %origins: buffer, %arena: buffer, %qkv: buffer) {
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
@@ -64574,25 +64655,35 @@ kernel.def export("g_gdn_conv_commit") @g_gdn_conv_commit(%spans: index) {
   %thread = index.assume %thread_id [range(%thread_id, 0, 255)] : index
   %zero = index.constant 0 : offset
   %zero_f = scalar.constant 0.0 : f32
-  %cC = index.constant 8192 : index
+  %cC = index.constant 4096 : index
+  %own_shard = config.get @loom.shard : index
+  %own_block = index.constant 1024 : index
+  %own_pair = index.constant 2048 : index
+  %own_held = index.mul %own_shard, %own_block : index
   %c256 = index.constant 256 : index
   %active, %length, %start32, %row, %first = func.call @g_gdn_span(%metadata, %spans, %span) : (buffer, index, index) -> (i1, index, i32, index, index)
   scf.if %active {
-    %layer_stride = index.constant 2195456 : offset
+    %layer_stride = index.constant 1097728 : offset
     %layer_bytes = index.scale %layer, %layer_stride : index, offset -> offset
     %reader, %writer, %fresh = func.call @g_gdn_slots(%origins, %row, %start32, %layer_bytes) : (buffer, index, i32, offset) -> (offset, offset, i1)
-    %history_skip = index.constant 2097152 : offset
+    %history_skip = index.constant 1048576 : offset
     %old_at = index.add %reader, %history_skip : offset
     %new_at = index.add %writer, %history_skip : offset
-    %old_view = buffer.view %arena[%old_at] : buffer -> view<3x8192xf32>
-    %new_view = buffer.view %arena[%new_at] : buffer -> view<3x8192xf32>
+    %old_view = buffer.view %arena[%old_at] : buffer -> view<3x4096xf32>
+    %new_view = buffer.view %arena[%new_at] : buffer -> view<3x4096xf32>
     %qkv_view = buffer.view %qkv[%zero] : buffer -> view<[%tokens]x8192xf32>
     %cblk_id = kernel.workgroup.id<y> : index
     %cblk_off = index.mul %cblk_id, %c256 : index
     %cstart = index.add %thread, %cblk_off : index
-    %cstride = index.constant 8192 : index
+    %cstride = index.constant 4096 : index
     scf.for %c = [%cstart to %cC step %cstride] {
-      %ch = index.assume %c [range(%c, 0, 8191)] : index
+      %lc = index.assume %c [range(%c, 0, 4095)] : index
+      %lb = index.div %lc, %own_block : index
+      %lw = index.rem %lc, %own_block : index
+      %gp = index.mul %lb, %own_pair : index
+      %gh = index.add %gp, %own_held : index
+      %gc = index.add %gh, %lw : index
+      %ch = index.assume %gc [range(%gc, 0, 8191)] : index
       %need0 = index.constant 3 : index
       %has0 = index.cmp uge, %length, %need0 : index
       %val0 = scf.if %has0 -> (f32) {
@@ -64608,7 +64699,7 @@ kernel.def export("g_gdn_conv_commit") @g_gdn_conv_commit(%spans: index) {
           %hk0a = index.constant 0 : index
           %hk0b = index.add %hk0a, %length : index
           %hk0 = index.assume %hk0b [range(%hk0b, 0, 2)] : index
-          %hv0 = view.load %old_view[%hk0, %ch] : view<3x8192xf32> -> f32
+          %hv0 = view.load %old_view[%hk0, %lc] : view<3x4096xf32> -> f32
           scf.yield %hv0 : f32
         }
         scf.yield %o0 : f32
@@ -64628,7 +64719,7 @@ kernel.def export("g_gdn_conv_commit") @g_gdn_conv_commit(%spans: index) {
           %hk1a = index.constant 1 : index
           %hk1b = index.add %hk1a, %length : index
           %hk1 = index.assume %hk1b [range(%hk1b, 0, 2)] : index
-          %hv1 = view.load %old_view[%hk1, %ch] : view<3x8192xf32> -> f32
+          %hv1 = view.load %old_view[%hk1, %lc] : view<3x4096xf32> -> f32
           scf.yield %hv1 : f32
         }
         scf.yield %o1 : f32
@@ -64648,16 +64739,16 @@ kernel.def export("g_gdn_conv_commit") @g_gdn_conv_commit(%spans: index) {
           %hk2a = index.constant 2 : index
           %hk2b = index.add %hk2a, %length : index
           %hk2 = index.assume %hk2b [range(%hk2b, 0, 2)] : index
-          %hv2 = view.load %old_view[%hk2, %ch] : view<3x8192xf32> -> f32
+          %hv2 = view.load %old_view[%hk2, %lc] : view<3x4096xf32> -> f32
           scf.yield %hv2 : f32
         }
         scf.yield %o2 : f32
       }
     %publish = func.call @g_gdn_publish(%metadata, %spans, %span) : (buffer, index, index) -> (i1)
     scf.if %publish {
-      view.store %val0, %new_view[0, %ch] : f32, view<3x8192xf32>
-      view.store %val1, %new_view[1, %ch] : f32, view<3x8192xf32>
-      view.store %val2, %new_view[2, %ch] : f32, view<3x8192xf32>
+      view.store %val0, %new_view[0, %lc] : f32, view<3x4096xf32>
+      view.store %val1, %new_view[1, %lc] : f32, view<3x4096xf32>
+      view.store %val2, %new_view[2, %lc] : f32, view<3x4096xf32>
     }
     }
   }
@@ -64774,7 +64865,7 @@ kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(%spans: index) {
   %x4 = scalar.constant 4 : i32
   %active, %length, %start32, %row, %first = func.call @g_gdn_span(%metadata, %spans, %span) : (buffer, index, index) -> (i1, index, i32, index, index)
   scf.if %active {
-  %layer_stride = index.constant 2195456 : offset
+  %layer_stride = index.constant 1097728 : offset
   %layer_bytes = index.scale %layer, %layer_stride : index, offset -> offset
   %reader, %writer, %fresh = func.call @g_gdn_slots(%origins, %row, %start32, %layer_bytes) : (buffer, index, i32, offset) -> (offset, offset, i1)
   %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x8192xf32>
@@ -64784,8 +64875,8 @@ kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(%spans: index) {
   %a_view = buffer.view %ssm_a[%zero] : buffer -> view<32xf32>
   %bias_view = buffer.view %dt_bias[%zero] : buffer -> view<32xf32>
   %out_view = buffer.view %out[%zero] : buffer -> view<[%tokens]x4096xf32>
-  %state_view = buffer.view %arena[%reader] : buffer -> view<524288xf32>
-  %next_view = buffer.view %arena[%writer] : buffer -> view<524288xf32>
+  %state_view = buffer.view %arena[%reader] : buffer -> view<262144xf32>
+  %next_view = buffer.view %arena[%writer] : buffer -> view<262144xf32>
   %cdk = index.constant 128 : index
   %cdv = index.constant 128 : index
   %chk = index.constant 16 : index
@@ -64813,37 +64904,40 @@ kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(%spans: index) {
   %head_columns = index.mul %vh, %cdv : index
   %out_channel_value = index.add %head_columns, %col0 : index
   %out_channel = index.assume %out_channel_value [range(%out_channel_value, 0, 4092)] : index
+  %state_columns = index.mul %own_local, %cdv : index
+  %state_channel_value = index.add %state_columns, %col0 : index
+  %state_channel = index.assume %state_channel_value [range(%state_channel_value, 0, 2044)] : index
   %v_skip = index.constant 4096 : index
   %v_channel_value = index.add %v_skip, %out_channel : index
   %v_channel = index.assume %v_channel_value [range(%v_channel_value, 4096, 8188)] : index
   %sc0c = index.constant 0 : index
-  %sc0 = index.add %out_channel, %sc0c : index
+  %sc0 = index.add %state_channel, %sc0c : index
   %sb0 = index.mul %sc0, %cdk : index
   %si0_value = index.add %sb0, %row_off : index
-  %si0 = index.assume %si0_value [range(%si0_value, 0, 524272)] : index
+  %si0 = index.assume %si0_value [range(%si0_value, 0, 262128)] : index
   %sc1c = index.constant 1 : index
-  %sc1 = index.add %out_channel, %sc1c : index
+  %sc1 = index.add %state_channel, %sc1c : index
   %sb1 = index.mul %sc1, %cdk : index
   %si1_value = index.add %sb1, %row_off : index
-  %si1 = index.assume %si1_value [range(%si1_value, 0, 524272)] : index
+  %si1 = index.assume %si1_value [range(%si1_value, 0, 262128)] : index
   %sc2c = index.constant 2 : index
-  %sc2 = index.add %out_channel, %sc2c : index
+  %sc2 = index.add %state_channel, %sc2c : index
   %sb2 = index.mul %sc2, %cdk : index
   %si2_value = index.add %sb2, %row_off : index
-  %si2 = index.assume %si2_value [range(%si2_value, 0, 524272)] : index
+  %si2 = index.assume %si2_value [range(%si2_value, 0, 262128)] : index
   %sc3c = index.constant 3 : index
-  %sc3 = index.add %out_channel, %sc3c : index
+  %sc3 = index.add %state_channel, %sc3c : index
   %sb3 = index.mul %sc3, %cdk : index
   %si3_value = index.add %sb3, %row_off : index
-  %si3 = index.assume %si3_value [range(%si3_value, 0, 524272)] : index
+  %si3 = index.assume %si3_value [range(%si3_value, 0, 262128)] : index
   %zero_r = vector.splat %zero_f : vector<16xf32>
   %init0, %init1, %init2, %init3 = scf.if %fresh -> (vector<16xf32>, vector<16xf32>, vector<16xf32>, vector<16xf32>) {
     scf.yield %zero_r, %zero_r, %zero_r, %zero_r : vector<16xf32>, vector<16xf32>, vector<16xf32>, vector<16xf32>
   } else {
-    %g0 = vector.load %state_view[%si0] : view<524288xf32> -> vector<16xf32>
-    %g1 = vector.load %state_view[%si1] : view<524288xf32> -> vector<16xf32>
-    %g2 = vector.load %state_view[%si2] : view<524288xf32> -> vector<16xf32>
-    %g3 = vector.load %state_view[%si3] : view<524288xf32> -> vector<16xf32>
+    %g0 = vector.load %state_view[%si0] : view<262144xf32> -> vector<16xf32>
+    %g1 = vector.load %state_view[%si1] : view<262144xf32> -> vector<16xf32>
+    %g2 = vector.load %state_view[%si2] : view<262144xf32> -> vector<16xf32>
+    %g3 = vector.load %state_view[%si3] : view<262144xf32> -> vector<16xf32>
     scf.yield %g0, %g1, %g2, %g3 : vector<16xf32>, vector<16xf32>, vector<16xf32>, vector<16xf32>
   }
   %a = view.load %a_view[%vh] : view<32xf32> -> f32
@@ -64994,10 +65088,10 @@ kernel.def export("g_gdn_recurrence") @g_gdn_recurrence(%spans: index) {
   }
     %publish = func.call @g_gdn_publish(%metadata, %spans, %span) : (buffer, index, index) -> (i1)
     scf.if %publish {
-    vector.store %final0, %next_view[%si0] : vector<16xf32>, view<524288xf32>
-    vector.store %final1, %next_view[%si1] : vector<16xf32>, view<524288xf32>
-    vector.store %final2, %next_view[%si2] : vector<16xf32>, view<524288xf32>
-    vector.store %final3, %next_view[%si3] : vector<16xf32>, view<524288xf32>
+    vector.store %final0, %next_view[%si0] : vector<16xf32>, view<262144xf32>
+    vector.store %final1, %next_view[%si1] : vector<16xf32>, view<262144xf32>
+    vector.store %final2, %next_view[%si2] : vector<16xf32>, view<262144xf32>
+    vector.store %final3, %next_view[%si3] : vector<16xf32>, view<262144xf32>
     }
   }
   kernel.return
@@ -65374,7 +65468,7 @@ kernel.def export("g_gdn_recurrence_short") @g_gdn_recurrence_short(%spans: inde
   %in_class = index.cmp ult, %length, %cpf_len : index
   %mine = scalar.andi %active, %in_class : i1
   scf.if %mine {
-  %layer_stride = index.constant 2195456 : offset
+  %layer_stride = index.constant 1097728 : offset
   %layer_bytes = index.scale %layer, %layer_stride : index, offset -> offset
   %reader, %writer, %fresh = func.call @g_gdn_slots(%origins, %row, %start32, %layer_bytes) : (buffer, index, i32, offset) -> (offset, offset, i1)
   %x_view = buffer.view %x[%zero] : buffer -> view<[%tokens]x8192xf32>
@@ -65384,8 +65478,8 @@ kernel.def export("g_gdn_recurrence_short") @g_gdn_recurrence_short(%spans: inde
   %a_view = buffer.view %ssm_a[%zero] : buffer -> view<32xf32>
   %bias_view = buffer.view %dt_bias[%zero] : buffer -> view<32xf32>
   %out_view = buffer.view %out[%zero] : buffer -> view<[%tokens]x4096xf32>
-  %state_view = buffer.view %arena[%reader] : buffer -> view<524288xf32>
-  %next_view = buffer.view %arena[%writer] : buffer -> view<524288xf32>
+  %state_view = buffer.view %arena[%reader] : buffer -> view<262144xf32>
+  %next_view = buffer.view %arena[%writer] : buffer -> view<262144xf32>
   %cdk = index.constant 128 : index
   %cdv = index.constant 128 : index
   %chk = index.constant 16 : index
@@ -65413,37 +65507,40 @@ kernel.def export("g_gdn_recurrence_short") @g_gdn_recurrence_short(%spans: inde
   %head_columns = index.mul %vh, %cdv : index
   %out_channel_value = index.add %head_columns, %col0 : index
   %out_channel = index.assume %out_channel_value [range(%out_channel_value, 0, 4092)] : index
+  %state_columns = index.mul %own_local, %cdv : index
+  %state_channel_value = index.add %state_columns, %col0 : index
+  %state_channel = index.assume %state_channel_value [range(%state_channel_value, 0, 2044)] : index
   %v_skip = index.constant 4096 : index
   %v_channel_value = index.add %v_skip, %out_channel : index
   %v_channel = index.assume %v_channel_value [range(%v_channel_value, 4096, 8188)] : index
   %sc0c = index.constant 0 : index
-  %sc0 = index.add %out_channel, %sc0c : index
+  %sc0 = index.add %state_channel, %sc0c : index
   %sb0 = index.mul %sc0, %cdk : index
   %si0_value = index.add %sb0, %row_off : index
-  %si0 = index.assume %si0_value [range(%si0_value, 0, 524272)] : index
+  %si0 = index.assume %si0_value [range(%si0_value, 0, 262128)] : index
   %sc1c = index.constant 1 : index
-  %sc1 = index.add %out_channel, %sc1c : index
+  %sc1 = index.add %state_channel, %sc1c : index
   %sb1 = index.mul %sc1, %cdk : index
   %si1_value = index.add %sb1, %row_off : index
-  %si1 = index.assume %si1_value [range(%si1_value, 0, 524272)] : index
+  %si1 = index.assume %si1_value [range(%si1_value, 0, 262128)] : index
   %sc2c = index.constant 2 : index
-  %sc2 = index.add %out_channel, %sc2c : index
+  %sc2 = index.add %state_channel, %sc2c : index
   %sb2 = index.mul %sc2, %cdk : index
   %si2_value = index.add %sb2, %row_off : index
-  %si2 = index.assume %si2_value [range(%si2_value, 0, 524272)] : index
+  %si2 = index.assume %si2_value [range(%si2_value, 0, 262128)] : index
   %sc3c = index.constant 3 : index
-  %sc3 = index.add %out_channel, %sc3c : index
+  %sc3 = index.add %state_channel, %sc3c : index
   %sb3 = index.mul %sc3, %cdk : index
   %si3_value = index.add %sb3, %row_off : index
-  %si3 = index.assume %si3_value [range(%si3_value, 0, 524272)] : index
+  %si3 = index.assume %si3_value [range(%si3_value, 0, 262128)] : index
   %zero_r = vector.splat %zero_f : vector<16xf32>
   %init0, %init1, %init2, %init3 = scf.if %fresh -> (vector<16xf32>, vector<16xf32>, vector<16xf32>, vector<16xf32>) {
     scf.yield %zero_r, %zero_r, %zero_r, %zero_r : vector<16xf32>, vector<16xf32>, vector<16xf32>, vector<16xf32>
   } else {
-    %g0 = vector.load %state_view[%si0] : view<524288xf32> -> vector<16xf32>
-    %g1 = vector.load %state_view[%si1] : view<524288xf32> -> vector<16xf32>
-    %g2 = vector.load %state_view[%si2] : view<524288xf32> -> vector<16xf32>
-    %g3 = vector.load %state_view[%si3] : view<524288xf32> -> vector<16xf32>
+    %g0 = vector.load %state_view[%si0] : view<262144xf32> -> vector<16xf32>
+    %g1 = vector.load %state_view[%si1] : view<262144xf32> -> vector<16xf32>
+    %g2 = vector.load %state_view[%si2] : view<262144xf32> -> vector<16xf32>
+    %g3 = vector.load %state_view[%si3] : view<262144xf32> -> vector<16xf32>
     scf.yield %g0, %g1, %g2, %g3 : vector<16xf32>, vector<16xf32>, vector<16xf32>, vector<16xf32>
   }
   %a = view.load %a_view[%vh] : view<32xf32> -> f32
@@ -65594,10 +65691,10 @@ kernel.def export("g_gdn_recurrence_short") @g_gdn_recurrence_short(%spans: inde
   }
     %publish = func.call @g_gdn_publish(%metadata, %spans, %span) : (buffer, index, index) -> (i1)
     scf.if %publish {
-    vector.store %final0, %next_view[%si0] : vector<16xf32>, view<524288xf32>
-    vector.store %final1, %next_view[%si1] : vector<16xf32>, view<524288xf32>
-    vector.store %final2, %next_view[%si2] : vector<16xf32>, view<524288xf32>
-    vector.store %final3, %next_view[%si3] : vector<16xf32>, view<524288xf32>
+    vector.store %final0, %next_view[%si0] : vector<16xf32>, view<262144xf32>
+    vector.store %final1, %next_view[%si1] : vector<16xf32>, view<262144xf32>
+    vector.store %final2, %next_view[%si2] : vector<16xf32>, view<262144xf32>
+    vector.store %final3, %next_view[%si3] : vector<16xf32>, view<262144xf32>
     }
   }
   kernel.return
@@ -68496,10 +68593,8 @@ kernel.def target(@rdna3) export("g_attention_span11_tp") @g_attention_span11_tp
   %padded = index.add %context, %c15 : index
   %blocks = index.div %padded, %c16 : index
   %k_plane = index.mul %layer, %c2 : index
-  %pb = index.constant 1024 : offset
+  %pb = index.constant 512 : offset
   %plane_stride = index.scale %pool, %pb : index, offset -> offset
-  %kvh_bytes = index.constant 512 : offset
-  %kvh_off = index.scale %kv_head, %kvh_bytes : index, offset -> offset
   %cSm1 = index.constant 63 : index
   %per_pad = index.add %vis, %cSm1 : index
   %cSc = index.constant 64 : index
@@ -68616,8 +68711,7 @@ kernel.def target(@rdna3) export("g_attention_span11_tp") @g_attention_span11_tp
     %key_ok = index.cmp ult, %key_v, %pstop : index
     %key_c = scf.select %key_ok, %key_v, %pos0 : index
     %key = index.assume %key_c [range(%key_c, 0, 262143)] : index
-    %k_base = func.call @g_kv_offset(%origins, %row, %key, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
-    %k_off = index.add %k_base, %kvh_off : offset
+    %k_off = func.call @g_kv_offset_tp(%origins, %row, %key, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
     %k_row = buffer.view %arena[%k_off] : buffer -> view<256xf16>
     %v_off = index.add %k_off, %plane_stride : offset
     %v_row = buffer.view %arena[%v_off] : buffer -> view<256xf16>
@@ -70485,7 +70579,7 @@ kernel.def target(@rdna3) export("g_attention_split_sk_tp") @g_attention_split_s
     %k_plane = index.mul %layer, %c2 : index
     %v_plane = index.add %k_plane, %c1 : index
     // V of a position sits one plane (pool positions x 512 bytes) after its K.
-    %position_bytes_v = index.constant 1024 : offset
+    %position_bytes_v = index.constant 512 : offset
     %plane_stride = index.scale %pool, %position_bytes_v : index, offset -> offset
     %is_sliding = scalar.cmpi ne, %sliding, %c0_i32 : i32
     %far = index.cmp uge, %position, %window : index
@@ -70516,214 +70610,214 @@ kernel.def target(@rdna3) export("g_attention_split_sk_tp") @g_attention_split_s
     %lo_q = index.div %lo_abs, %cU : index
     %lo_al = index.mul %lo_q, %cU : index
     %m_final, %l_final, %acc_final = scf.for %j = [%lo_al to %hi_abs step %cU](%m = %neg_big : f32, %l = %zero_f : f32, %acc = %zero4 : vector<8xf32>) -> (f32, f32, vector<8xf32>) {
-      %kb_off = func.call @g_kv_offset(%origins, %row, %j, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+      %kb_off = func.call @g_kv_offset_tp(%origins, %row, %j, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
       %key0_raw = index.add %j, %c0u : index
       %okl0 = index.cmp uge, %key0_raw, %lo_abs : index
       %okh0 = index.cmp ult, %key0_raw, %hi_abs : index
       %ok0 = scalar.andi %okl0, %okh0 : i1
       %kd0 = index.constant 0 : offset
       %ko0 = index.add %kb_off, %kd0 : offset
-      %kc0 = buffer.view %arena[%ko0] : buffer -> view<2x32x8xf16>
-      %kh0 = vector.load %kc0[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc0 = buffer.view %arena[%ko0] : buffer -> view<1x32x8xf16>
+      %kh0 = vector.load %kc0[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k0 = vector.extf %kh0 : vector<8xf16> to vector<8xf32>
       %vo0 = index.add %ko0, %plane_stride : offset
-      %vc0 = buffer.view %arena[%vo0] : buffer -> view<2x32x8xf16>
-      %vh0 = vector.load %vc0[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc0 = buffer.view %arena[%vo0] : buffer -> view<1x32x8xf16>
+      %vh0 = vector.load %vc0[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v0 = vector.extf %vh0 : vector<8xf16> to vector<8xf32>
       %key1_raw = index.add %j, %c1u : index
       %okl1 = index.cmp uge, %key1_raw, %lo_abs : index
       %okh1 = index.cmp ult, %key1_raw, %hi_abs : index
       %ok1 = scalar.andi %okl1, %okh1 : i1
-      %kd1 = index.constant 1024 : offset
+      %kd1 = index.constant 512 : offset
       %ko1 = index.add %kb_off, %kd1 : offset
-      %kc1 = buffer.view %arena[%ko1] : buffer -> view<2x32x8xf16>
-      %kh1 = vector.load %kc1[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc1 = buffer.view %arena[%ko1] : buffer -> view<1x32x8xf16>
+      %kh1 = vector.load %kc1[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k1 = vector.extf %kh1 : vector<8xf16> to vector<8xf32>
       %vo1 = index.add %ko1, %plane_stride : offset
-      %vc1 = buffer.view %arena[%vo1] : buffer -> view<2x32x8xf16>
-      %vh1 = vector.load %vc1[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc1 = buffer.view %arena[%vo1] : buffer -> view<1x32x8xf16>
+      %vh1 = vector.load %vc1[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v1 = vector.extf %vh1 : vector<8xf16> to vector<8xf32>
       %key2_raw = index.add %j, %c2u : index
       %okl2 = index.cmp uge, %key2_raw, %lo_abs : index
       %okh2 = index.cmp ult, %key2_raw, %hi_abs : index
       %ok2 = scalar.andi %okl2, %okh2 : i1
-      %kd2 = index.constant 2048 : offset
+      %kd2 = index.constant 1024 : offset
       %ko2 = index.add %kb_off, %kd2 : offset
-      %kc2 = buffer.view %arena[%ko2] : buffer -> view<2x32x8xf16>
-      %kh2 = vector.load %kc2[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc2 = buffer.view %arena[%ko2] : buffer -> view<1x32x8xf16>
+      %kh2 = vector.load %kc2[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k2 = vector.extf %kh2 : vector<8xf16> to vector<8xf32>
       %vo2 = index.add %ko2, %plane_stride : offset
-      %vc2 = buffer.view %arena[%vo2] : buffer -> view<2x32x8xf16>
-      %vh2 = vector.load %vc2[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc2 = buffer.view %arena[%vo2] : buffer -> view<1x32x8xf16>
+      %vh2 = vector.load %vc2[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v2 = vector.extf %vh2 : vector<8xf16> to vector<8xf32>
       %key3_raw = index.add %j, %c3u : index
       %okl3 = index.cmp uge, %key3_raw, %lo_abs : index
       %okh3 = index.cmp ult, %key3_raw, %hi_abs : index
       %ok3 = scalar.andi %okl3, %okh3 : i1
-      %kd3 = index.constant 3072 : offset
+      %kd3 = index.constant 1536 : offset
       %ko3 = index.add %kb_off, %kd3 : offset
-      %kc3 = buffer.view %arena[%ko3] : buffer -> view<2x32x8xf16>
-      %kh3 = vector.load %kc3[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc3 = buffer.view %arena[%ko3] : buffer -> view<1x32x8xf16>
+      %kh3 = vector.load %kc3[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k3 = vector.extf %kh3 : vector<8xf16> to vector<8xf32>
       %vo3 = index.add %ko3, %plane_stride : offset
-      %vc3 = buffer.view %arena[%vo3] : buffer -> view<2x32x8xf16>
-      %vh3 = vector.load %vc3[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc3 = buffer.view %arena[%vo3] : buffer -> view<1x32x8xf16>
+      %vh3 = vector.load %vc3[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v3 = vector.extf %vh3 : vector<8xf16> to vector<8xf32>
       %key4_raw = index.add %j, %c4u : index
       %okl4 = index.cmp uge, %key4_raw, %lo_abs : index
       %okh4 = index.cmp ult, %key4_raw, %hi_abs : index
       %ok4 = scalar.andi %okl4, %okh4 : i1
-      %kd4 = index.constant 4096 : offset
+      %kd4 = index.constant 2048 : offset
       %ko4 = index.add %kb_off, %kd4 : offset
-      %kc4 = buffer.view %arena[%ko4] : buffer -> view<2x32x8xf16>
-      %kh4 = vector.load %kc4[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc4 = buffer.view %arena[%ko4] : buffer -> view<1x32x8xf16>
+      %kh4 = vector.load %kc4[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k4 = vector.extf %kh4 : vector<8xf16> to vector<8xf32>
       %vo4 = index.add %ko4, %plane_stride : offset
-      %vc4 = buffer.view %arena[%vo4] : buffer -> view<2x32x8xf16>
-      %vh4 = vector.load %vc4[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc4 = buffer.view %arena[%vo4] : buffer -> view<1x32x8xf16>
+      %vh4 = vector.load %vc4[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v4 = vector.extf %vh4 : vector<8xf16> to vector<8xf32>
       %key5_raw = index.add %j, %c5u : index
       %okl5 = index.cmp uge, %key5_raw, %lo_abs : index
       %okh5 = index.cmp ult, %key5_raw, %hi_abs : index
       %ok5 = scalar.andi %okl5, %okh5 : i1
-      %kd5 = index.constant 5120 : offset
+      %kd5 = index.constant 2560 : offset
       %ko5 = index.add %kb_off, %kd5 : offset
-      %kc5 = buffer.view %arena[%ko5] : buffer -> view<2x32x8xf16>
-      %kh5 = vector.load %kc5[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc5 = buffer.view %arena[%ko5] : buffer -> view<1x32x8xf16>
+      %kh5 = vector.load %kc5[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k5 = vector.extf %kh5 : vector<8xf16> to vector<8xf32>
       %vo5 = index.add %ko5, %plane_stride : offset
-      %vc5 = buffer.view %arena[%vo5] : buffer -> view<2x32x8xf16>
-      %vh5 = vector.load %vc5[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc5 = buffer.view %arena[%vo5] : buffer -> view<1x32x8xf16>
+      %vh5 = vector.load %vc5[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v5 = vector.extf %vh5 : vector<8xf16> to vector<8xf32>
       %key6_raw = index.add %j, %c6u : index
       %okl6 = index.cmp uge, %key6_raw, %lo_abs : index
       %okh6 = index.cmp ult, %key6_raw, %hi_abs : index
       %ok6 = scalar.andi %okl6, %okh6 : i1
-      %kd6 = index.constant 6144 : offset
+      %kd6 = index.constant 3072 : offset
       %ko6 = index.add %kb_off, %kd6 : offset
-      %kc6 = buffer.view %arena[%ko6] : buffer -> view<2x32x8xf16>
-      %kh6 = vector.load %kc6[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc6 = buffer.view %arena[%ko6] : buffer -> view<1x32x8xf16>
+      %kh6 = vector.load %kc6[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k6 = vector.extf %kh6 : vector<8xf16> to vector<8xf32>
       %vo6 = index.add %ko6, %plane_stride : offset
-      %vc6 = buffer.view %arena[%vo6] : buffer -> view<2x32x8xf16>
-      %vh6 = vector.load %vc6[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc6 = buffer.view %arena[%vo6] : buffer -> view<1x32x8xf16>
+      %vh6 = vector.load %vc6[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v6 = vector.extf %vh6 : vector<8xf16> to vector<8xf32>
       %key7_raw = index.add %j, %c7u : index
       %okl7 = index.cmp uge, %key7_raw, %lo_abs : index
       %okh7 = index.cmp ult, %key7_raw, %hi_abs : index
       %ok7 = scalar.andi %okl7, %okh7 : i1
-      %kd7 = index.constant 7168 : offset
+      %kd7 = index.constant 3584 : offset
       %ko7 = index.add %kb_off, %kd7 : offset
-      %kc7 = buffer.view %arena[%ko7] : buffer -> view<2x32x8xf16>
-      %kh7 = vector.load %kc7[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc7 = buffer.view %arena[%ko7] : buffer -> view<1x32x8xf16>
+      %kh7 = vector.load %kc7[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k7 = vector.extf %kh7 : vector<8xf16> to vector<8xf32>
       %vo7 = index.add %ko7, %plane_stride : offset
-      %vc7 = buffer.view %arena[%vo7] : buffer -> view<2x32x8xf16>
-      %vh7 = vector.load %vc7[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc7 = buffer.view %arena[%vo7] : buffer -> view<1x32x8xf16>
+      %vh7 = vector.load %vc7[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v7 = vector.extf %vh7 : vector<8xf16> to vector<8xf32>
       %key8_raw = index.add %j, %c8u : index
       %okl8 = index.cmp uge, %key8_raw, %lo_abs : index
       %okh8 = index.cmp ult, %key8_raw, %hi_abs : index
       %ok8 = scalar.andi %okl8, %okh8 : i1
-      %kd8 = index.constant 8192 : offset
+      %kd8 = index.constant 4096 : offset
       %ko8 = index.add %kb_off, %kd8 : offset
-      %kc8 = buffer.view %arena[%ko8] : buffer -> view<2x32x8xf16>
-      %kh8 = vector.load %kc8[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc8 = buffer.view %arena[%ko8] : buffer -> view<1x32x8xf16>
+      %kh8 = vector.load %kc8[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k8 = vector.extf %kh8 : vector<8xf16> to vector<8xf32>
       %vo8 = index.add %ko8, %plane_stride : offset
-      %vc8 = buffer.view %arena[%vo8] : buffer -> view<2x32x8xf16>
-      %vh8 = vector.load %vc8[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc8 = buffer.view %arena[%vo8] : buffer -> view<1x32x8xf16>
+      %vh8 = vector.load %vc8[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v8 = vector.extf %vh8 : vector<8xf16> to vector<8xf32>
       %key9_raw = index.add %j, %c9u : index
       %okl9 = index.cmp uge, %key9_raw, %lo_abs : index
       %okh9 = index.cmp ult, %key9_raw, %hi_abs : index
       %ok9 = scalar.andi %okl9, %okh9 : i1
-      %kd9 = index.constant 9216 : offset
+      %kd9 = index.constant 4608 : offset
       %ko9 = index.add %kb_off, %kd9 : offset
-      %kc9 = buffer.view %arena[%ko9] : buffer -> view<2x32x8xf16>
-      %kh9 = vector.load %kc9[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc9 = buffer.view %arena[%ko9] : buffer -> view<1x32x8xf16>
+      %kh9 = vector.load %kc9[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k9 = vector.extf %kh9 : vector<8xf16> to vector<8xf32>
       %vo9 = index.add %ko9, %plane_stride : offset
-      %vc9 = buffer.view %arena[%vo9] : buffer -> view<2x32x8xf16>
-      %vh9 = vector.load %vc9[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc9 = buffer.view %arena[%vo9] : buffer -> view<1x32x8xf16>
+      %vh9 = vector.load %vc9[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v9 = vector.extf %vh9 : vector<8xf16> to vector<8xf32>
       %key10_raw = index.add %j, %c10u : index
       %okl10 = index.cmp uge, %key10_raw, %lo_abs : index
       %okh10 = index.cmp ult, %key10_raw, %hi_abs : index
       %ok10 = scalar.andi %okl10, %okh10 : i1
-      %kd10 = index.constant 10240 : offset
+      %kd10 = index.constant 5120 : offset
       %ko10 = index.add %kb_off, %kd10 : offset
-      %kc10 = buffer.view %arena[%ko10] : buffer -> view<2x32x8xf16>
-      %kh10 = vector.load %kc10[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc10 = buffer.view %arena[%ko10] : buffer -> view<1x32x8xf16>
+      %kh10 = vector.load %kc10[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k10 = vector.extf %kh10 : vector<8xf16> to vector<8xf32>
       %vo10 = index.add %ko10, %plane_stride : offset
-      %vc10 = buffer.view %arena[%vo10] : buffer -> view<2x32x8xf16>
-      %vh10 = vector.load %vc10[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc10 = buffer.view %arena[%vo10] : buffer -> view<1x32x8xf16>
+      %vh10 = vector.load %vc10[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v10 = vector.extf %vh10 : vector<8xf16> to vector<8xf32>
       %key11_raw = index.add %j, %c11u : index
       %okl11 = index.cmp uge, %key11_raw, %lo_abs : index
       %okh11 = index.cmp ult, %key11_raw, %hi_abs : index
       %ok11 = scalar.andi %okl11, %okh11 : i1
-      %kd11 = index.constant 11264 : offset
+      %kd11 = index.constant 5632 : offset
       %ko11 = index.add %kb_off, %kd11 : offset
-      %kc11 = buffer.view %arena[%ko11] : buffer -> view<2x32x8xf16>
-      %kh11 = vector.load %kc11[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc11 = buffer.view %arena[%ko11] : buffer -> view<1x32x8xf16>
+      %kh11 = vector.load %kc11[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k11 = vector.extf %kh11 : vector<8xf16> to vector<8xf32>
       %vo11 = index.add %ko11, %plane_stride : offset
-      %vc11 = buffer.view %arena[%vo11] : buffer -> view<2x32x8xf16>
-      %vh11 = vector.load %vc11[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc11 = buffer.view %arena[%vo11] : buffer -> view<1x32x8xf16>
+      %vh11 = vector.load %vc11[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v11 = vector.extf %vh11 : vector<8xf16> to vector<8xf32>
       %key12_raw = index.add %j, %c12u : index
       %okl12 = index.cmp uge, %key12_raw, %lo_abs : index
       %okh12 = index.cmp ult, %key12_raw, %hi_abs : index
       %ok12 = scalar.andi %okl12, %okh12 : i1
-      %kd12 = index.constant 12288 : offset
+      %kd12 = index.constant 6144 : offset
       %ko12 = index.add %kb_off, %kd12 : offset
-      %kc12 = buffer.view %arena[%ko12] : buffer -> view<2x32x8xf16>
-      %kh12 = vector.load %kc12[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc12 = buffer.view %arena[%ko12] : buffer -> view<1x32x8xf16>
+      %kh12 = vector.load %kc12[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k12 = vector.extf %kh12 : vector<8xf16> to vector<8xf32>
       %vo12 = index.add %ko12, %plane_stride : offset
-      %vc12 = buffer.view %arena[%vo12] : buffer -> view<2x32x8xf16>
-      %vh12 = vector.load %vc12[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc12 = buffer.view %arena[%vo12] : buffer -> view<1x32x8xf16>
+      %vh12 = vector.load %vc12[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v12 = vector.extf %vh12 : vector<8xf16> to vector<8xf32>
       %key13_raw = index.add %j, %c13u : index
       %okl13 = index.cmp uge, %key13_raw, %lo_abs : index
       %okh13 = index.cmp ult, %key13_raw, %hi_abs : index
       %ok13 = scalar.andi %okl13, %okh13 : i1
-      %kd13 = index.constant 13312 : offset
+      %kd13 = index.constant 6656 : offset
       %ko13 = index.add %kb_off, %kd13 : offset
-      %kc13 = buffer.view %arena[%ko13] : buffer -> view<2x32x8xf16>
-      %kh13 = vector.load %kc13[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc13 = buffer.view %arena[%ko13] : buffer -> view<1x32x8xf16>
+      %kh13 = vector.load %kc13[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k13 = vector.extf %kh13 : vector<8xf16> to vector<8xf32>
       %vo13 = index.add %ko13, %plane_stride : offset
-      %vc13 = buffer.view %arena[%vo13] : buffer -> view<2x32x8xf16>
-      %vh13 = vector.load %vc13[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc13 = buffer.view %arena[%vo13] : buffer -> view<1x32x8xf16>
+      %vh13 = vector.load %vc13[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v13 = vector.extf %vh13 : vector<8xf16> to vector<8xf32>
       %key14_raw = index.add %j, %c14u : index
       %okl14 = index.cmp uge, %key14_raw, %lo_abs : index
       %okh14 = index.cmp ult, %key14_raw, %hi_abs : index
       %ok14 = scalar.andi %okl14, %okh14 : i1
-      %kd14 = index.constant 14336 : offset
+      %kd14 = index.constant 7168 : offset
       %ko14 = index.add %kb_off, %kd14 : offset
-      %kc14 = buffer.view %arena[%ko14] : buffer -> view<2x32x8xf16>
-      %kh14 = vector.load %kc14[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc14 = buffer.view %arena[%ko14] : buffer -> view<1x32x8xf16>
+      %kh14 = vector.load %kc14[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k14 = vector.extf %kh14 : vector<8xf16> to vector<8xf32>
       %vo14 = index.add %ko14, %plane_stride : offset
-      %vc14 = buffer.view %arena[%vo14] : buffer -> view<2x32x8xf16>
-      %vh14 = vector.load %vc14[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc14 = buffer.view %arena[%vo14] : buffer -> view<1x32x8xf16>
+      %vh14 = vector.load %vc14[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v14 = vector.extf %vh14 : vector<8xf16> to vector<8xf32>
       %key15_raw = index.add %j, %c15u : index
       %okl15 = index.cmp uge, %key15_raw, %lo_abs : index
       %okh15 = index.cmp ult, %key15_raw, %hi_abs : index
       %ok15 = scalar.andi %okl15, %okh15 : i1
-      %kd15 = index.constant 15360 : offset
+      %kd15 = index.constant 7680 : offset
       %ko15 = index.add %kb_off, %kd15 : offset
-      %kc15 = buffer.view %arena[%ko15] : buffer -> view<2x32x8xf16>
-      %kh15 = vector.load %kc15[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %kc15 = buffer.view %arena[%ko15] : buffer -> view<1x32x8xf16>
+      %kh15 = vector.load %kc15[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %k15 = vector.extf %kh15 : vector<8xf16> to vector<8xf32>
       %vo15 = index.add %ko15, %plane_stride : offset
-      %vc15 = buffer.view %arena[%vo15] : buffer -> view<2x32x8xf16>
-      %vh15 = vector.load %vc15[%kv_head, %lane, %c0] : view<2x32x8xf16> -> vector<8xf16>
+      %vc15 = buffer.view %arena[%vo15] : buffer -> view<1x32x8xf16>
+      %vh15 = vector.load %vc15[%c0, %lane, %c0] : view<1x32x8xf16> -> vector<8xf16>
       %v15 = vector.extf %vh15 : vector<8xf16> to vector<8xf32>
       %prod0 = vector.mulf %q4, %k0 : vector<8xf32>
       %part0 = vector.reduce<addf> %prod0, %zero_f : vector<8xf32>, f32
@@ -71191,7 +71285,7 @@ kernel.def export("g_ple_req") @g_ple_req(%tokens: index) {
   %two_off = index.constant 2 : offset
   %six_off = index.constant 6 : offset
   %row_stride = index.constant 88 : offset
-  %ple_base = index.constant 65863680 : offset
+  %ple_base = index.constant 32931840 : offset
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c2 = index.constant 2 : index
@@ -71651,7 +71745,7 @@ kernel.def export("g_ple_conv_add") @g_ple_conv_add(%tokens: index) {
   %ch_r = index.madd %blk_id, %c256, %thr : index
   %ch = index.assume %ch_r [range(%ch_r, 0, 8191)] : index
   %zero = index.constant 0 : offset
-  %ple_base = index.constant 65863680 : offset
+  %ple_base = index.constant 32931840 : offset
   %hist_skip = index.constant 64 : offset
   %c0_i32 = scalar.constant 0 : i32
   %zero_f = scalar.constant 0.0 : f32
@@ -71775,7 +71869,7 @@ kernel.def export("g_ple_commit") @g_ple_commit(%spans: index) {
   %ch_r = index.madd %blk_id, %c256, %thr : index
   %ch = index.assume %ch_r [range(%ch_r, 0, 8191)] : index
   %zero = index.constant 0 : offset
-  %ple_base = index.constant 65863680 : offset
+  %ple_base = index.constant 32931840 : offset
   %hist_skip = index.constant 64 : offset
   %zero_f = scalar.constant 0.0 : f32
   %c1_i32 = scalar.constant 1 : i32
@@ -74922,7 +75016,7 @@ kernel.def export("g_ple_conv_add_x16") @g_ple_conv_add_x16(%tokens: index) {
   %ch_r = index.madd %blk_id, %c256, %thr : index
   %ch = index.assume %ch_r [range(%ch_r, 0, 8191)] : index
   %zero = index.constant 0 : offset
-  %ple_base = index.constant 65863680 : offset
+  %ple_base = index.constant 32931840 : offset
   %hist_skip = index.constant 64 : offset
   %c0_i32 = scalar.constant 0 : i32
   %zero_f = scalar.constant 0.0 : f32
@@ -80596,7 +80690,7 @@ kernel.def target(@rdna3) export("g_attention_flash2_partial_tp") @g_attention_f
   %st_dim = index.assume %st_dim_value [range(%st_dim_value, 0, 224)] : index
   %kz = vector.splatf 0.0 : vector<32xf16>
   %plane_bytes_i = index.mul %pool, %c1 : index
-  %pos_bytes = index.constant 1024 : offset
+  %pos_bytes = index.constant 512 : offset
   %v_plane_delta = index.scale %plane_bytes_i, %pos_bytes : index, offset -> offset
   // S exchange slots: mine and my partner's (wave ^ 1).
   %my_s = index.mul %wave, %c32 : index
@@ -80617,12 +80711,12 @@ kernel.def target(@rdna3) export("g_attention_flash2_partial_tp") @g_attention_f
       %key_valid = index.cmp ule, %key_pos, %pos_hi : index
       %kvals, %vvals = scf.if %key_valid -> (vector<32xf16>, vector<32xf16>) {
         %kp = index.assume %key_pos [range(%key_pos, 0, 262143)] : index
-        %k_offset = func.call @g_kv_offset(%origins, %row, %kp, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+        %k_offset = func.call @g_kv_offset_tp(%origins, %row, %kp, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
         %v_offset = index.add %k_offset, %v_plane_delta : offset
-        %k_cache = buffer.view %arena[%k_offset] : buffer -> view<2x256xf16>
-        %v_cache = buffer.view %arena[%v_offset] : buffer -> view<2x256xf16>
-        %kh = vector.load %k_cache[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
-        %vh = vector.load %v_cache[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
+        %k_cache = buffer.view %arena[%k_offset] : buffer -> view<1x256xf16>
+        %v_cache = buffer.view %arena[%v_offset] : buffer -> view<1x256xf16>
+        %kh = vector.load %k_cache[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
+        %vh = vector.load %v_cache[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
         scf.yield %kh, %vh : vector<32xf16>, vector<32xf16>
       } else {
         scf.yield %kz, %kz : vector<32xf16>, vector<32xf16>
@@ -81172,12 +81266,12 @@ kernel.def target(@rdna3) export("g_attention_flash2_partial_tp") @g_attention_f
       %key_valid_pt = index.cmp ule, %key_pos_pt, %pos_hi : index
       %kvals_pt, %vvals_pt = scf.if %key_valid_pt -> (vector<32xf16>, vector<32xf16>) {
         %kp_pt = index.assume %key_pos_pt [range(%key_pos_pt, 0, 262143)] : index
-        %k_offset_pt = func.call @g_kv_offset(%origins, %row, %kp_pt, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+        %k_offset_pt = func.call @g_kv_offset_tp(%origins, %row, %kp_pt, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
         %v_offset_pt = index.add %k_offset_pt, %v_plane_delta : offset
-        %k_cache_pt = buffer.view %arena[%k_offset_pt] : buffer -> view<2x256xf16>
-        %v_cache_pt = buffer.view %arena[%v_offset_pt] : buffer -> view<2x256xf16>
-        %kh_pt = vector.load %k_cache_pt[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
-        %vh_pt = vector.load %v_cache_pt[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
+        %k_cache_pt = buffer.view %arena[%k_offset_pt] : buffer -> view<1x256xf16>
+        %v_cache_pt = buffer.view %arena[%v_offset_pt] : buffer -> view<1x256xf16>
+        %kh_pt = vector.load %k_cache_pt[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
+        %vh_pt = vector.load %v_cache_pt[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
         scf.yield %kh_pt, %vh_pt : vector<32xf16>, vector<32xf16>
       } else {
         scf.yield %kz, %kz : vector<32xf16>, vector<32xf16>
@@ -84191,7 +84285,7 @@ kernel.def target(@rdna4) export("g_attention_flash2_partial_rdna4_tp") @g_atten
   %st_dim = index.assume %st_dim_value [range(%st_dim_value, 0, 224)] : index
   %kz = vector.splatf 0.0 : vector<32xf16>
   %plane_bytes_i = index.mul %pool, %c1 : index
-  %pos_bytes = index.constant 1024 : offset
+  %pos_bytes = index.constant 512 : offset
   %v_plane_delta = index.scale %plane_bytes_i, %pos_bytes : index, offset -> offset
   // S exchange slots: mine and my partner's (wave ^ 1).
   %my_s = index.mul %wave, %c32 : index
@@ -84212,12 +84306,12 @@ kernel.def target(@rdna4) export("g_attention_flash2_partial_rdna4_tp") @g_atten
       %key_valid = index.cmp ule, %key_pos, %pos_hi : index
       %kvals, %vvals = scf.if %key_valid -> (vector<32xf16>, vector<32xf16>) {
         %kp = index.assume %key_pos [range(%key_pos, 0, 262143)] : index
-        %k_offset = func.call @g_kv_offset(%origins, %row, %kp, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+        %k_offset = func.call @g_kv_offset_tp(%origins, %row, %kp, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
         %v_offset = index.add %k_offset, %v_plane_delta : offset
-        %k_cache = buffer.view %arena[%k_offset] : buffer -> view<2x256xf16>
-        %v_cache = buffer.view %arena[%v_offset] : buffer -> view<2x256xf16>
-        %kh = vector.load %k_cache[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
-        %vh = vector.load %v_cache[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
+        %k_cache = buffer.view %arena[%k_offset] : buffer -> view<1x256xf16>
+        %v_cache = buffer.view %arena[%v_offset] : buffer -> view<1x256xf16>
+        %kh = vector.load %k_cache[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
+        %vh = vector.load %v_cache[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
         scf.yield %kh, %vh : vector<32xf16>, vector<32xf16>
       } else {
         scf.yield %kz, %kz : vector<32xf16>, vector<32xf16>
@@ -84727,12 +84821,12 @@ kernel.def target(@rdna4) export("g_attention_flash2_partial_rdna4_tp") @g_atten
       %key_valid_pt = index.cmp ule, %key_pos_pt, %pos_hi : index
       %kvals_pt, %vvals_pt = scf.if %key_valid_pt -> (vector<32xf16>, vector<32xf16>) {
         %kp_pt = index.assume %key_pos_pt [range(%key_pos_pt, 0, 262143)] : index
-        %k_offset_pt = func.call @g_kv_offset(%origins, %row, %kp_pt, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+        %k_offset_pt = func.call @g_kv_offset_tp(%origins, %row, %kp_pt, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
         %v_offset_pt = index.add %k_offset_pt, %v_plane_delta : offset
-        %k_cache_pt = buffer.view %arena[%k_offset_pt] : buffer -> view<2x256xf16>
-        %v_cache_pt = buffer.view %arena[%v_offset_pt] : buffer -> view<2x256xf16>
-        %kh_pt = vector.load %k_cache_pt[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
-        %vh_pt = vector.load %v_cache_pt[%kv, %st_dim] : view<2x256xf16> -> vector<32xf16>
+        %k_cache_pt = buffer.view %arena[%k_offset_pt] : buffer -> view<1x256xf16>
+        %v_cache_pt = buffer.view %arena[%v_offset_pt] : buffer -> view<1x256xf16>
+        %kh_pt = vector.load %k_cache_pt[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
+        %vh_pt = vector.load %v_cache_pt[%c0, %st_dim] : view<1x256xf16> -> vector<32xf16>
         scf.yield %kh_pt, %vh_pt : vector<32xf16>, vector<32xf16>
       } else {
         scf.yield %kz, %kz : vector<32xf16>, vector<32xf16>
@@ -122772,7 +122866,6 @@ kernel.def export("g_qk_rope_store_lv_tp") @g_qk_rope_store_lv_tp(%tokens: index
       view.store %r7, %q_view[%token, %qh, %d7] : f32, view<[%tokens]x16x256xf32>
     } else {
       scf.if %live {
-        %kh = index.assume %rope_shard [range(%rope_shard, 0, 1)] : index
         %row_bound = scalar.assume %row32 [range(%row32, 0, 2147483646)] : i32
         %row = index.cast %row_bound : i32 to index
         %position_bound = scalar.assume %position_low [range(%position_low, 0, 262143)] : i32
@@ -122780,52 +122873,52 @@ kernel.def export("g_qk_rope_store_lv_tp") @g_qk_rope_store_lv_tp(%tokens: index
         %padded = index.add %context, %c15 : index
         %blocks = index.div %padded, %c16 : index
         %k_plane = index.mul %layer, %c2 : index
-        %k_offset = func.call @g_kv_offset(%origins, %row, %position, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
-        %position_bytes_v = index.constant 1024 : offset
+        %k_offset = func.call @g_kv_offset_tp(%origins, %row, %position, %blocks, %k_plane, %pool) : (buffer, index, index, index, index, index) -> (offset)
+        %position_bytes_v = index.constant 512 : offset
         %plane_stride = index.scale %pool, %position_bytes_v : index, offset -> offset
         %v_offset = index.add %k_offset, %plane_stride : offset
-        %k_cache = buffer.view %arena[%k_offset] : buffer -> view<2x256xf16>
-        %v_cache = buffer.view %arena[%v_offset] : buffer -> view<2x256xf16>
+        %k_cache = buffer.view %arena[%k_offset] : buffer -> view<1x256xf16>
+        %v_cache = buffer.view %arena[%v_offset] : buffer -> view<1x256xf16>
         %h0 = scalar.fptrunc %r0 : f32 to f16
-        view.store %h0, %k_cache[%kh, %lane] : f16, view<2x256xf16>
+        view.store %h0, %k_cache[%c0, %lane] : f16, view<1x256xf16>
         %vv0 = view.load %v_view[%token, %c0, %lane] : view<[%tokens]x1x256xf32> -> f32
         %vh0 = scalar.fptrunc %vv0 : f32 to f16
-        view.store %vh0, %v_cache[%kh, %lane] : f16, view<2x256xf16>
+        view.store %vh0, %v_cache[%c0, %lane] : f16, view<1x256xf16>
         %h1 = scalar.fptrunc %r1 : f32 to f16
-        view.store %h1, %k_cache[%kh, %d1] : f16, view<2x256xf16>
+        view.store %h1, %k_cache[%c0, %d1] : f16, view<1x256xf16>
         %vv1 = view.load %v_view[%token, %c0, %d1] : view<[%tokens]x1x256xf32> -> f32
         %vh1 = scalar.fptrunc %vv1 : f32 to f16
-        view.store %vh1, %v_cache[%kh, %d1] : f16, view<2x256xf16>
+        view.store %vh1, %v_cache[%c0, %d1] : f16, view<1x256xf16>
         %h2 = scalar.fptrunc %r2 : f32 to f16
-        view.store %h2, %k_cache[%kh, %d2] : f16, view<2x256xf16>
+        view.store %h2, %k_cache[%c0, %d2] : f16, view<1x256xf16>
         %vv2 = view.load %v_view[%token, %c0, %d2] : view<[%tokens]x1x256xf32> -> f32
         %vh2 = scalar.fptrunc %vv2 : f32 to f16
-        view.store %vh2, %v_cache[%kh, %d2] : f16, view<2x256xf16>
+        view.store %vh2, %v_cache[%c0, %d2] : f16, view<1x256xf16>
         %h3 = scalar.fptrunc %r3 : f32 to f16
-        view.store %h3, %k_cache[%kh, %d3] : f16, view<2x256xf16>
+        view.store %h3, %k_cache[%c0, %d3] : f16, view<1x256xf16>
         %vv3 = view.load %v_view[%token, %c0, %d3] : view<[%tokens]x1x256xf32> -> f32
         %vh3 = scalar.fptrunc %vv3 : f32 to f16
-        view.store %vh3, %v_cache[%kh, %d3] : f16, view<2x256xf16>
+        view.store %vh3, %v_cache[%c0, %d3] : f16, view<1x256xf16>
         %h4 = scalar.fptrunc %r4 : f32 to f16
-        view.store %h4, %k_cache[%kh, %d4] : f16, view<2x256xf16>
+        view.store %h4, %k_cache[%c0, %d4] : f16, view<1x256xf16>
         %vv4 = view.load %v_view[%token, %c0, %d4] : view<[%tokens]x1x256xf32> -> f32
         %vh4 = scalar.fptrunc %vv4 : f32 to f16
-        view.store %vh4, %v_cache[%kh, %d4] : f16, view<2x256xf16>
+        view.store %vh4, %v_cache[%c0, %d4] : f16, view<1x256xf16>
         %h5 = scalar.fptrunc %r5 : f32 to f16
-        view.store %h5, %k_cache[%kh, %d5] : f16, view<2x256xf16>
+        view.store %h5, %k_cache[%c0, %d5] : f16, view<1x256xf16>
         %vv5 = view.load %v_view[%token, %c0, %d5] : view<[%tokens]x1x256xf32> -> f32
         %vh5 = scalar.fptrunc %vv5 : f32 to f16
-        view.store %vh5, %v_cache[%kh, %d5] : f16, view<2x256xf16>
+        view.store %vh5, %v_cache[%c0, %d5] : f16, view<1x256xf16>
         %h6 = scalar.fptrunc %r6 : f32 to f16
-        view.store %h6, %k_cache[%kh, %d6] : f16, view<2x256xf16>
+        view.store %h6, %k_cache[%c0, %d6] : f16, view<1x256xf16>
         %vv6 = view.load %v_view[%token, %c0, %d6] : view<[%tokens]x1x256xf32> -> f32
         %vh6 = scalar.fptrunc %vv6 : f32 to f16
-        view.store %vh6, %v_cache[%kh, %d6] : f16, view<2x256xf16>
+        view.store %vh6, %v_cache[%c0, %d6] : f16, view<1x256xf16>
         %h7 = scalar.fptrunc %r7 : f32 to f16
-        view.store %h7, %k_cache[%kh, %d7] : f16, view<2x256xf16>
+        view.store %h7, %k_cache[%c0, %d7] : f16, view<1x256xf16>
         %vv7 = view.load %v_view[%token, %c0, %d7] : view<[%tokens]x1x256xf32> -> f32
         %vh7 = scalar.fptrunc %vv7 : f32 to f16
-        view.store %vh7, %v_cache[%kh, %d7] : f16, view<2x256xf16>
+        view.store %vh7, %v_cache[%c0, %d7] : f16, view<1x256xf16>
       }
     }
   }

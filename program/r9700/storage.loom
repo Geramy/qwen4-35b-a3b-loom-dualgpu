@@ -1,5 +1,5 @@
-// KV geometry: 20 planes (K and V per attention layer) of pool x 1024 bytes (F16 KV heads x head_dim).
-// Recurrent slots: 66158848 bytes each (gated delta-net state of every recurrent layer; 4 = none).
+// KV geometry: 20 planes (K and V per attention layer) of pool x 1024 / shards bytes (this card's F16 KV heads x head_dim).
+// Recurrent slots: 30 x 2195456 / shards + 295168 bytes each (this card's gated delta-net heads and conv channels, then PLE).
 // logits:begin
 // A declaration: the one definition (default false) is in llm.loom; a second config.def of the key links ambiguously (LINK/MATERIALIZE).
 config.decl @llm.logits : i1
@@ -17,7 +17,7 @@ func.def @allocation(%records: buffer, %slot: index, %bytes: i64, %clear: i64) {
 }
 
 // KV is a stable prefix; private views and recurrent slots grow by appending.
-func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %drafting: i64) -> (buffer, buffer, buffer, buffer, buffer) {
+func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %drafting: i64, %shards: i64) -> (buffer, buffer, buffer, buffer, buffer) {
   // drafting = 0 (draft_depth 0 at serve time): no drafter allocations, one cache region, no draft table.
   %zero_flag = scalar.constant 0 : i64
   %on = scalar.cmpi ne, %drafting, %zero_flag : i64
@@ -38,7 +38,11 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   %padded_token_bytes = scalar.muli %token_slots, %slot_stride : i64
   %progress_offset = scalar.addi %slot_stride, %padded_token_bytes : i64
   %recurrent_offset = scalar.addi %progress_offset, %slot_stride : i64
-  %recurrent_bytes = scalar.constant 66158848 : i64
+  %bounded_shards = scalar.assume %shards [range(%shards, 1, 2)] : i64
+  %gdn_bytes = scalar.constant 65863680 : i64
+  %gdn_shard_bytes = scalar.divui %gdn_bytes, %bounded_shards : i64
+  %ple_state_bytes = scalar.constant 295168 : i64
+  %recurrent_bytes = scalar.addi %gdn_shard_bytes, %ple_state_bytes : i64
   %recurrent_padded = scalar.addi %recurrent_bytes, %alignment_bias : i64
   %recurrent_pages = scalar.divui %recurrent_padded, %slot_stride : i64
   %recurrent_region = scalar.muli %recurrent_pages, %slot_stride : i64
@@ -48,7 +52,8 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   %fork_slots = scalar.addi %twice_rows, %pins : i64
   %slots = scf.select %pinned, %fork_slots, %rows : i64
   %private_bytes = scalar.muli %slots, %row_stride : i64
-  %kv_position_bytes = scalar.constant 1024 : i64
+  %kv_heads_bytes = scalar.constant 1024 : i64
+  %kv_position_bytes = scalar.divui %kv_heads_bytes, %bounded_shards : i64
   %plane_count = scalar.constant 20 : i64
   %plane_bytes = scalar.muli %pool, %kv_position_bytes : i64
   %pool_bytes = scalar.muli %plane_bytes, %plane_count : i64
@@ -188,9 +193,9 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   view.store %c0_i64, %geometry_view[9] : i64, view<13xi64>
   view.store %plane_count, %geometry_view[10] : i64, view<13xi64>
   view.store %plane_bytes, %geometry_view[11] : i64, view<13xi64>
-  %block_bytes = scalar.constant 16384 : i64
+  %block_bytes = scalar.muli %kv_position_bytes, %c16_i64 : i64
   view.store %block_bytes, %geometry_view[12] : i64, view<13xi64>
-  // second cache region: the drafter's K/V planes (allocation 9), same page geometry
+  // second cache region: the drafter's K/V planes (allocation 9), replicated on every card: full 1024-byte positions
   %draft_origins = scf.if %on -> (buffer) {
     %region_at = index.constant 104 : offset
     %region = buffer.view %geometry[%region_at] : buffer -> view<5xi64>

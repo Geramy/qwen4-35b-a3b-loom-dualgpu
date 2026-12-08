@@ -170,9 +170,9 @@ global.rodata.def @empty = bytes("")
 // "llm requires pooled epochs without MTP, at most 128 shapes and a context of at most 32768"
 global.rodata.def @unsupported = bytes("6c6c6d20726571756972657320706f6f6c65642065706f63687320776974686f7574204d54502c206174206d6f7374203132382073686170657320616e64206120636f6e74657874206f66206174206d6f7374203332373638")
 
-func.decl @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %drafting: i64) -> (buffer, buffer, buffer, buffer, buffer)
+func.decl @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %drafting: i64, %shards: i64) -> (buffer, buffer, buffer, buffer, buffer)
 
-// Control state layout: [0, 8) unused, [8, 88) two transfer records,
+// Control state layout: [0, 8) shard count, [8, 88) two transfer records,
 // [88, 128) layout recipe, [128, 640) stage per packing shape, then a 16-byte
 // sampling record per resident row.
 func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %draft_depth: i32, %shapes: buffer, %shape_count: i64, %weights: buffer, %options: buffer) -> (i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer) {
@@ -473,9 +473,11 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   view.store %context, %layout[2] : i64, view<5xi64>
   view.store %pool, %layout[3] : i64, view<5xi64>
   view.store %pins, %layout[4] : i64, view<5xi64>
+  %shard_count_view = buffer.view %state[%origin] : buffer -> view<1xi64>
+  view.store %shards, %shard_count_view[0] : i64, view<1xi64>
   %stage_count32 = index.cast %count : index to i32
   %drafting64 = scalar.extui %drafting : i1 to i64
-  %allocations, %views, %origins, %draft, %geometry = func.call @llm_storage(%maximum, %span_capacity, %context, %pool, %rows, %pins, %drafting64) : (i64, i64, i64, i64, i64, i64, i64) -> (buffer, buffer, buffer, buffer, buffer)
+  %allocations, %views, %origins, %draft, %geometry = func.call @llm_storage(%maximum, %span_capacity, %context, %pool, %rows, %pins, %drafting64, %shards) : (i64, i64, i64, i64, i64, i64, i64, i64) -> (buffer, buffer, buffer, buffer, buffer)
   %terminal = global.load @terminal : buffer
   func.return %effective, %stage_count32, %state, %terminal, %allocations, %views, %origins, %draft, %geometry : i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer
 }

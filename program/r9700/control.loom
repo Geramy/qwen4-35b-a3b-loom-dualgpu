@@ -2770,7 +2770,7 @@ func.def @plain_epoch(%control_state: buffer, %shape: i32, %proposes: i32, %veri
   func.return %completion : i64
 }
 
-func.decl @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %drafting: i64) -> (buffer, buffer, buffer, buffer, buffer)
+func.decl @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %drafting: i64, %shards: i64) -> (buffer, buffer, buffer, buffer, buffer)
 
 func.def public @resize_state(%old_state: buffer, %rows: i64) -> (buffer, buffer, buffer, buffer, buffer, buffer) {
   %origin = index.constant 0 : offset
@@ -2804,7 +2804,9 @@ func.def public @resize_state(%old_state: buffer, %rows: i64) -> (buffer, buffer
   %kind_zero = scalar.constant 0 : i32
   %drafting_on = scalar.cmpi ne, %kind_word, %kind_zero : i32
   %drafting64 = scalar.extui %drafting_on : i1 to i64
-  %allocations, %views, %origins, %draft, %geometry = func.call @llm_storage(%maximum, %span_capacity, %context, %pool, %rows, %pins, %drafting64) : (i64, i64, i64, i64, i64, i64, i64) -> (buffer, buffer, buffer, buffer, buffer)
+  %shard_count_view = buffer.view %state[%origin] : buffer -> view<1xi64>
+  %shards = view.load %shard_count_view[0] : view<1xi64> -> i64
+  %allocations, %views, %origins, %draft, %geometry = func.call @llm_storage(%maximum, %span_capacity, %context, %pool, %rows, %pins, %drafting64, %shards) : (i64, i64, i64, i64, i64, i64, i64, i64) -> (buffer, buffer, buffer, buffer, buffer)
   func.return %state, %allocations, %views, %origins, %draft, %geometry : buffer, buffer, buffer, buffer, buffer, buffer
 }
 
