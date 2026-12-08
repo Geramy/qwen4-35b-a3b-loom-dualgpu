@@ -86573,7 +86573,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_0, %t](%nCZ_0, %t, %zero_i32, %h16q, %wqkvz_0, %gqz_0) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l3 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_0, %t](%nCZ_0, %t, %zero_i32, %h16q, %wqkvz_0, %gqz_0) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_0, %t](%nCZ_0, %t, %zero_i32, %h16q, %wqkvz_0, %gqz_0) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_0, %t](%nCZ_0, %t, %zero_i32, %h16q, %wqkvz_0, %gqz_0) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -86656,7 +86656,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_0, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l4 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_0, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_0, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_0, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -86899,7 +86899,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nW, %t](%nW, %t, %zero_i32, %h16q, %ple_kp_1, %hn) : [index, index](index, index, i32, buffer, view<9437184xi8>, buffer)
       } else {
         scf.if %le8_l11 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nW, %t](%nW, %t, %zero_i32, %h16q, %ple_kp_1, %hn) : [index, index](index, index, i32, buffer, view<9437184xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nW, %t](%nW, %t, %zero_i32, %h16q, %ple_kp_1, %hn) : [index, index](index, index, i32, buffer, view<9437184xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nW, %t](%nW, %t, %zero_i32, %h16q, %ple_kp_1, %hn) : [index, index](index, index, i32, buffer, view<9437184xi8>, buffer)
         }
@@ -86928,7 +86928,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %h16q, %ple_vp_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l12 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %h16q, %ple_vp_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %h16q, %ple_vp_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %h16q, %ple_vp_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -87063,7 +87063,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_1, %t](%nCZ_1, %t, %zero_i32, %h16q, %wqkvz_1, %gqz_1) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l13 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_1, %t](%nCZ_1, %t, %zero_i32, %h16q, %wqkvz_1, %gqz_1) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_1, %t](%nCZ_1, %t, %zero_i32, %h16q, %wqkvz_1, %gqz_1) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_1, %t](%nCZ_1, %t, %zero_i32, %h16q, %wqkvz_1, %gqz_1) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -87146,7 +87146,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l14 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -87476,7 +87476,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_2, %t](%nCZ_2, %t, %zero_i32, %h16q, %wqkvz_2, %gqz_2) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l21 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_2, %t](%nCZ_2, %t, %zero_i32, %h16q, %wqkvz_2, %gqz_2) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_2, %t](%nCZ_2, %t, %zero_i32, %h16q, %wqkvz_2, %gqz_2) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_2, %t](%nCZ_2, %t, %zero_i32, %h16q, %wqkvz_2, %gqz_2) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -87559,7 +87559,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_2, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l22 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_2, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_2, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_2, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -87883,7 +87883,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_3, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l29 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_3, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_3, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_3, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -88002,7 +88002,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_3, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l32 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_3, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_3, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_3, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -88332,7 +88332,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_4, %t](%nCZ_4, %t, %zero_i32, %h16q, %wqkvz_4, %gqz_4) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l39 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_4, %t](%nCZ_4, %t, %zero_i32, %h16q, %wqkvz_4, %gqz_4) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_4, %t](%nCZ_4, %t, %zero_i32, %h16q, %wqkvz_4, %gqz_4) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_4, %t](%nCZ_4, %t, %zero_i32, %h16q, %wqkvz_4, %gqz_4) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -88415,7 +88415,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_4, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l40 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_4, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_4, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_4, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -88745,7 +88745,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_5, %t](%nCZ_5, %t, %zero_i32, %h16q, %wqkvz_5, %gqz_5) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l47 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_5, %t](%nCZ_5, %t, %zero_i32, %h16q, %wqkvz_5, %gqz_5) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_5, %t](%nCZ_5, %t, %zero_i32, %h16q, %wqkvz_5, %gqz_5) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_5, %t](%nCZ_5, %t, %zero_i32, %h16q, %wqkvz_5, %gqz_5) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -88828,7 +88828,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_5, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l48 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_5, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_5, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_5, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -89158,7 +89158,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_6, %t](%nCZ_6, %t, %zero_i32, %h16q, %wqkvz_6, %gqz_6) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l55 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_6, %t](%nCZ_6, %t, %zero_i32, %h16q, %wqkvz_6, %gqz_6) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_6, %t](%nCZ_6, %t, %zero_i32, %h16q, %wqkvz_6, %gqz_6) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_6, %t](%nCZ_6, %t, %zero_i32, %h16q, %wqkvz_6, %gqz_6) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -89241,7 +89241,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_6, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l56 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_6, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_6, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_6, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -89565,7 +89565,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_7, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l63 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_7, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_7, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_7, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -89684,7 +89684,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_7, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l66 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_7, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_7, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_7, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -90014,7 +90014,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_8, %t](%nCZ_8, %t, %zero_i32, %h16q, %wqkvz_8, %gqz_8) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l73 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_8, %t](%nCZ_8, %t, %zero_i32, %h16q, %wqkvz_8, %gqz_8) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_8, %t](%nCZ_8, %t, %zero_i32, %h16q, %wqkvz_8, %gqz_8) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_8, %t](%nCZ_8, %t, %zero_i32, %h16q, %wqkvz_8, %gqz_8) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -90097,7 +90097,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_8, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l74 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_8, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_8, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_8, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -90427,7 +90427,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_9, %t](%nCZ_9, %t, %zero_i32, %h16q, %wqkvz_9, %gqz_9) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l81 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_9, %t](%nCZ_9, %t, %zero_i32, %h16q, %wqkvz_9, %gqz_9) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_9, %t](%nCZ_9, %t, %zero_i32, %h16q, %wqkvz_9, %gqz_9) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_9, %t](%nCZ_9, %t, %zero_i32, %h16q, %wqkvz_9, %gqz_9) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -90510,7 +90510,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_9, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l82 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_9, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_9, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_9, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -90840,7 +90840,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_10, %t](%nCZ_10, %t, %zero_i32, %h16q, %wqkvz_10, %gqz_10) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l89 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_10, %t](%nCZ_10, %t, %zero_i32, %h16q, %wqkvz_10, %gqz_10) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_10, %t](%nCZ_10, %t, %zero_i32, %h16q, %wqkvz_10, %gqz_10) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_10, %t](%nCZ_10, %t, %zero_i32, %h16q, %wqkvz_10, %gqz_10) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -90923,7 +90923,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_10, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l90 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_10, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_10, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_10, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -91247,7 +91247,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_11, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l97 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_11, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_11, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_11, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -91366,7 +91366,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_11, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l100 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_11, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_11, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_11, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -91696,7 +91696,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_12, %t](%nCZ_12, %t, %zero_i32, %h16q, %wqkvz_12, %gqz_12) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l107 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_12, %t](%nCZ_12, %t, %zero_i32, %h16q, %wqkvz_12, %gqz_12) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_12, %t](%nCZ_12, %t, %zero_i32, %h16q, %wqkvz_12, %gqz_12) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_12, %t](%nCZ_12, %t, %zero_i32, %h16q, %wqkvz_12, %gqz_12) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -91779,7 +91779,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_12, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l108 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_12, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_12, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_12, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -92109,7 +92109,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_13, %t](%nCZ_13, %t, %zero_i32, %h16q, %wqkvz_13, %gqz_13) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l115 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_13, %t](%nCZ_13, %t, %zero_i32, %h16q, %wqkvz_13, %gqz_13) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_13, %t](%nCZ_13, %t, %zero_i32, %h16q, %wqkvz_13, %gqz_13) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_13, %t](%nCZ_13, %t, %zero_i32, %h16q, %wqkvz_13, %gqz_13) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -92192,7 +92192,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_13, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l116 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_13, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_13, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_13, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -92522,7 +92522,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_14, %t](%nCZ_14, %t, %zero_i32, %h16q, %wqkvz_14, %gqz_14) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l123 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_14, %t](%nCZ_14, %t, %zero_i32, %h16q, %wqkvz_14, %gqz_14) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_14, %t](%nCZ_14, %t, %zero_i32, %h16q, %wqkvz_14, %gqz_14) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_14, %t](%nCZ_14, %t, %zero_i32, %h16q, %wqkvz_14, %gqz_14) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -92605,7 +92605,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_14, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l124 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_14, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_14, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_14, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -92929,7 +92929,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_15, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l131 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_15, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_15, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_15, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -93048,7 +93048,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_15, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l134 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_15, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_15, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_15, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -93378,7 +93378,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_16, %t](%nCZ_16, %t, %zero_i32, %h16q, %wqkvz_16, %gqz_16) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l141 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_16, %t](%nCZ_16, %t, %zero_i32, %h16q, %wqkvz_16, %gqz_16) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_16, %t](%nCZ_16, %t, %zero_i32, %h16q, %wqkvz_16, %gqz_16) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_16, %t](%nCZ_16, %t, %zero_i32, %h16q, %wqkvz_16, %gqz_16) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -93461,7 +93461,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_16, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l142 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_16, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_16, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_16, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -93791,7 +93791,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_17, %t](%nCZ_17, %t, %zero_i32, %h16q, %wqkvz_17, %gqz_17) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l149 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_17, %t](%nCZ_17, %t, %zero_i32, %h16q, %wqkvz_17, %gqz_17) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_17, %t](%nCZ_17, %t, %zero_i32, %h16q, %wqkvz_17, %gqz_17) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_17, %t](%nCZ_17, %t, %zero_i32, %h16q, %wqkvz_17, %gqz_17) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -93874,7 +93874,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_17, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l150 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_17, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_17, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_17, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -94204,7 +94204,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_18, %t](%nCZ_18, %t, %zero_i32, %h16q, %wqkvz_18, %gqz_18) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l157 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_18, %t](%nCZ_18, %t, %zero_i32, %h16q, %wqkvz_18, %gqz_18) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_18, %t](%nCZ_18, %t, %zero_i32, %h16q, %wqkvz_18, %gqz_18) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_18, %t](%nCZ_18, %t, %zero_i32, %h16q, %wqkvz_18, %gqz_18) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -94287,7 +94287,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_18, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l158 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_18, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_18, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_18, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -94611,7 +94611,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_19, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l165 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_19, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_19, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_19, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -94730,7 +94730,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_19, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l168 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_19, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_19, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_19, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -95060,7 +95060,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_20, %t](%nCZ_20, %t, %zero_i32, %h16q, %wqkvz_20, %gqz_20) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l175 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_20, %t](%nCZ_20, %t, %zero_i32, %h16q, %wqkvz_20, %gqz_20) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_20, %t](%nCZ_20, %t, %zero_i32, %h16q, %wqkvz_20, %gqz_20) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_20, %t](%nCZ_20, %t, %zero_i32, %h16q, %wqkvz_20, %gqz_20) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -95143,7 +95143,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_20, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l176 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_20, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_20, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_20, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -95473,7 +95473,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_21, %t](%nCZ_21, %t, %zero_i32, %h16q, %wqkvz_21, %gqz_21) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l183 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_21, %t](%nCZ_21, %t, %zero_i32, %h16q, %wqkvz_21, %gqz_21) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_21, %t](%nCZ_21, %t, %zero_i32, %h16q, %wqkvz_21, %gqz_21) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_21, %t](%nCZ_21, %t, %zero_i32, %h16q, %wqkvz_21, %gqz_21) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -95556,7 +95556,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_21, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l184 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_21, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_21, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_21, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -95886,7 +95886,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_22, %t](%nCZ_22, %t, %zero_i32, %h16q, %wqkvz_22, %gqz_22) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l191 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_22, %t](%nCZ_22, %t, %zero_i32, %h16q, %wqkvz_22, %gqz_22) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_22, %t](%nCZ_22, %t, %zero_i32, %h16q, %wqkvz_22, %gqz_22) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_22, %t](%nCZ_22, %t, %zero_i32, %h16q, %wqkvz_22, %gqz_22) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -95969,7 +95969,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_22, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l192 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_22, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_22, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_22, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -96293,7 +96293,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_23, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l199 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_23, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_23, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_23, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -96412,7 +96412,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_23, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l202 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_23, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_23, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_23, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -96742,7 +96742,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_24, %t](%nCZ_24, %t, %zero_i32, %h16q, %wqkvz_24, %gqz_24) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l209 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_24, %t](%nCZ_24, %t, %zero_i32, %h16q, %wqkvz_24, %gqz_24) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_24, %t](%nCZ_24, %t, %zero_i32, %h16q, %wqkvz_24, %gqz_24) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_24, %t](%nCZ_24, %t, %zero_i32, %h16q, %wqkvz_24, %gqz_24) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -96825,7 +96825,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_24, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l210 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_24, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_24, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_24, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -97155,7 +97155,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_25, %t](%nCZ_25, %t, %zero_i32, %h16q, %wqkvz_25, %gqz_25) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l217 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_25, %t](%nCZ_25, %t, %zero_i32, %h16q, %wqkvz_25, %gqz_25) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_25, %t](%nCZ_25, %t, %zero_i32, %h16q, %wqkvz_25, %gqz_25) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_25, %t](%nCZ_25, %t, %zero_i32, %h16q, %wqkvz_25, %gqz_25) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -97238,7 +97238,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_25, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l218 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_25, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_25, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_25, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -97568,7 +97568,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_26, %t](%nCZ_26, %t, %zero_i32, %h16q, %wqkvz_26, %gqz_26) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l225 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_26, %t](%nCZ_26, %t, %zero_i32, %h16q, %wqkvz_26, %gqz_26) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_26, %t](%nCZ_26, %t, %zero_i32, %h16q, %wqkvz_26, %gqz_26) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_26, %t](%nCZ_26, %t, %zero_i32, %h16q, %wqkvz_26, %gqz_26) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -97651,7 +97651,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_26, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l226 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_26, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_26, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_26, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -97975,7 +97975,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_27, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l233 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_27, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_27, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_27, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -98094,7 +98094,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_27, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l236 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_27, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_27, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_27, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -98424,7 +98424,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_28, %t](%nCZ_28, %t, %zero_i32, %h16q, %wqkvz_28, %gqz_28) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l243 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_28, %t](%nCZ_28, %t, %zero_i32, %h16q, %wqkvz_28, %gqz_28) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_28, %t](%nCZ_28, %t, %zero_i32, %h16q, %wqkvz_28, %gqz_28) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_28, %t](%nCZ_28, %t, %zero_i32, %h16q, %wqkvz_28, %gqz_28) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -98507,7 +98507,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_28, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l244 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_28, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_28, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_28, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -98837,7 +98837,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_29, %t](%nCZ_29, %t, %zero_i32, %h16q, %wqkvz_29, %gqz_29) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l251 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_29, %t](%nCZ_29, %t, %zero_i32, %h16q, %wqkvz_29, %gqz_29) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_29, %t](%nCZ_29, %t, %zero_i32, %h16q, %wqkvz_29, %gqz_29) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_29, %t](%nCZ_29, %t, %zero_i32, %h16q, %wqkvz_29, %gqz_29) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -98920,7 +98920,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_29, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l252 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_29, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_29, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_29, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -99250,7 +99250,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_30, %t](%nCZ_30, %t, %zero_i32, %h16q, %wqkvz_30, %gqz_30) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l259 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_30, %t](%nCZ_30, %t, %zero_i32, %h16q, %wqkvz_30, %gqz_30) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_30, %t](%nCZ_30, %t, %zero_i32, %h16q, %wqkvz_30, %gqz_30) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_30, %t](%nCZ_30, %t, %zero_i32, %h16q, %wqkvz_30, %gqz_30) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -99333,7 +99333,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_30, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l260 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_30, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_30, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_30, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -99657,7 +99657,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_31, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l267 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_31, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_31, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_31, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -99776,7 +99776,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_31, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l270 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_31, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_31, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_31, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -100106,7 +100106,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_32, %t](%nCZ_32, %t, %zero_i32, %h16q, %wqkvz_32, %gqz_32) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l277 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_32, %t](%nCZ_32, %t, %zero_i32, %h16q, %wqkvz_32, %gqz_32) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_32, %t](%nCZ_32, %t, %zero_i32, %h16q, %wqkvz_32, %gqz_32) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_32, %t](%nCZ_32, %t, %zero_i32, %h16q, %wqkvz_32, %gqz_32) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -100189,7 +100189,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_32, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l278 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_32, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_32, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_32, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -100519,7 +100519,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_33, %t](%nCZ_33, %t, %zero_i32, %h16q, %wqkvz_33, %gqz_33) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l285 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_33, %t](%nCZ_33, %t, %zero_i32, %h16q, %wqkvz_33, %gqz_33) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_33, %t](%nCZ_33, %t, %zero_i32, %h16q, %wqkvz_33, %gqz_33) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_33, %t](%nCZ_33, %t, %zero_i32, %h16q, %wqkvz_33, %gqz_33) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -100602,7 +100602,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_33, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l286 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_33, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_33, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_33, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -100932,7 +100932,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_34, %t](%nCZ_34, %t, %zero_i32, %h16q, %wqkvz_34, %gqz_34) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l293 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_34, %t](%nCZ_34, %t, %zero_i32, %h16q, %wqkvz_34, %gqz_34) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_34, %t](%nCZ_34, %t, %zero_i32, %h16q, %wqkvz_34, %gqz_34) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_34, %t](%nCZ_34, %t, %zero_i32, %h16q, %wqkvz_34, %gqz_34) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -101015,7 +101015,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_34, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l294 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_34, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_34, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_34, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -101339,7 +101339,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_35, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l301 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_35, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_35, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_35, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -101458,7 +101458,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_35, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l304 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_35, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_35, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_35, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -101788,7 +101788,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_36, %t](%nCZ_36, %t, %zero_i32, %h16q, %wqkvz_36, %gqz_36) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l311 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_36, %t](%nCZ_36, %t, %zero_i32, %h16q, %wqkvz_36, %gqz_36) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_36, %t](%nCZ_36, %t, %zero_i32, %h16q, %wqkvz_36, %gqz_36) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_36, %t](%nCZ_36, %t, %zero_i32, %h16q, %wqkvz_36, %gqz_36) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -101871,7 +101871,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_36, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l312 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_36, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_36, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_36, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -102201,7 +102201,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_37, %t](%nCZ_37, %t, %zero_i32, %h16q, %wqkvz_37, %gqz_37) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l319 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_37, %t](%nCZ_37, %t, %zero_i32, %h16q, %wqkvz_37, %gqz_37) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_37, %t](%nCZ_37, %t, %zero_i32, %h16q, %wqkvz_37, %gqz_37) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_37, %t](%nCZ_37, %t, %zero_i32, %h16q, %wqkvz_37, %gqz_37) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -102284,7 +102284,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_37, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l320 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_37, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_37, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_37, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -102614,7 +102614,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_38, %t](%nCZ_38, %t, %zero_i32, %h16q, %wqkvz_38, %gqz_38) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l327 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_38, %t](%nCZ_38, %t, %zero_i32, %h16q, %wqkvz_38, %gqz_38) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_38, %t](%nCZ_38, %t, %zero_i32, %h16q, %wqkvz_38, %gqz_38) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_38, %t](%nCZ_38, %t, %zero_i32, %h16q, %wqkvz_38, %gqz_38) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -102697,7 +102697,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_38, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l328 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_38, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_38, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_38, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -103021,7 +103021,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_39, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l335 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_39, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_39, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_39, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -103140,7 +103140,7 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_39, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l338 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_39, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_39, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_39, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -103817,7 +103817,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_0, %t](%nCZ_0, %t, %zero_i32, %h16q, %wqkvz_0, %gqz_0) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l3 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_0, %t](%nCZ_0, %t, %zero_i32, %h16q, %wqkvz_0, %gqz_0) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_0, %t](%nCZ_0, %t, %zero_i32, %h16q, %wqkvz_0, %gqz_0) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_0, %t](%nCZ_0, %t, %zero_i32, %h16q, %wqkvz_0, %gqz_0) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -103898,7 +103898,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_0, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l4 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_0, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_0, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_0, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -104129,7 +104129,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nW, %t](%nW, %t, %zero_i32, %h16q, %ple_kp_1, %hn) : [index, index](index, index, i32, buffer, view<9437184xi8>, buffer)
       } else {
         scf.if %le8_l11 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nW, %t](%nW, %t, %zero_i32, %h16q, %ple_kp_1, %hn) : [index, index](index, index, i32, buffer, view<9437184xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nW, %t](%nW, %t, %zero_i32, %h16q, %ple_kp_1, %hn) : [index, index](index, index, i32, buffer, view<9437184xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nW, %t](%nW, %t, %zero_i32, %h16q, %ple_kp_1, %hn) : [index, index](index, index, i32, buffer, view<9437184xi8>, buffer)
         }
@@ -104158,7 +104158,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %h16q, %ple_vp_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l12 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %h16q, %ple_vp_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %h16q, %ple_vp_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %h16q, %ple_vp_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -104284,7 +104284,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_1, %t](%nCZ_1, %t, %zero_i32, %h16q, %wqkvz_1, %gqz_1) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l13 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_1, %t](%nCZ_1, %t, %zero_i32, %h16q, %wqkvz_1, %gqz_1) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_1, %t](%nCZ_1, %t, %zero_i32, %h16q, %wqkvz_1, %gqz_1) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_1, %t](%nCZ_1, %t, %zero_i32, %h16q, %wqkvz_1, %gqz_1) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -104365,7 +104365,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l14 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_1, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -104675,7 +104675,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_2, %t](%nCZ_2, %t, %zero_i32, %h16q, %wqkvz_2, %gqz_2) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l21 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_2, %t](%nCZ_2, %t, %zero_i32, %h16q, %wqkvz_2, %gqz_2) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_2, %t](%nCZ_2, %t, %zero_i32, %h16q, %wqkvz_2, %gqz_2) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_2, %t](%nCZ_2, %t, %zero_i32, %h16q, %wqkvz_2, %gqz_2) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -104756,7 +104756,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_2, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l22 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_2, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_2, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_2, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -105060,7 +105060,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_3, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l29 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_3, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_3, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_3, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -105171,7 +105171,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_3, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l32 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_3, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_3, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_3, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -105481,7 +105481,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_4, %t](%nCZ_4, %t, %zero_i32, %h16q, %wqkvz_4, %gqz_4) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l39 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_4, %t](%nCZ_4, %t, %zero_i32, %h16q, %wqkvz_4, %gqz_4) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_4, %t](%nCZ_4, %t, %zero_i32, %h16q, %wqkvz_4, %gqz_4) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_4, %t](%nCZ_4, %t, %zero_i32, %h16q, %wqkvz_4, %gqz_4) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -105562,7 +105562,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_4, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l40 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_4, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_4, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_4, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -105872,7 +105872,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_5, %t](%nCZ_5, %t, %zero_i32, %h16q, %wqkvz_5, %gqz_5) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l47 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_5, %t](%nCZ_5, %t, %zero_i32, %h16q, %wqkvz_5, %gqz_5) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_5, %t](%nCZ_5, %t, %zero_i32, %h16q, %wqkvz_5, %gqz_5) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_5, %t](%nCZ_5, %t, %zero_i32, %h16q, %wqkvz_5, %gqz_5) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -105953,7 +105953,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_5, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l48 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_5, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_5, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_5, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -106263,7 +106263,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_6, %t](%nCZ_6, %t, %zero_i32, %h16q, %wqkvz_6, %gqz_6) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l55 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_6, %t](%nCZ_6, %t, %zero_i32, %h16q, %wqkvz_6, %gqz_6) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_6, %t](%nCZ_6, %t, %zero_i32, %h16q, %wqkvz_6, %gqz_6) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_6, %t](%nCZ_6, %t, %zero_i32, %h16q, %wqkvz_6, %gqz_6) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -106344,7 +106344,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_6, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l56 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_6, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_6, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_6, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -106648,7 +106648,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_7, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l63 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_7, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_7, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_7, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -106759,7 +106759,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_7, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l66 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_7, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_7, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_7, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -107069,7 +107069,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_8, %t](%nCZ_8, %t, %zero_i32, %h16q, %wqkvz_8, %gqz_8) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l73 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_8, %t](%nCZ_8, %t, %zero_i32, %h16q, %wqkvz_8, %gqz_8) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_8, %t](%nCZ_8, %t, %zero_i32, %h16q, %wqkvz_8, %gqz_8) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_8, %t](%nCZ_8, %t, %zero_i32, %h16q, %wqkvz_8, %gqz_8) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -107150,7 +107150,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_8, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l74 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_8, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_8, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_8, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -107460,7 +107460,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_9, %t](%nCZ_9, %t, %zero_i32, %h16q, %wqkvz_9, %gqz_9) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l81 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_9, %t](%nCZ_9, %t, %zero_i32, %h16q, %wqkvz_9, %gqz_9) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_9, %t](%nCZ_9, %t, %zero_i32, %h16q, %wqkvz_9, %gqz_9) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_9, %t](%nCZ_9, %t, %zero_i32, %h16q, %wqkvz_9, %gqz_9) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -107541,7 +107541,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_9, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l82 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_9, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_9, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_9, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -107851,7 +107851,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_10, %t](%nCZ_10, %t, %zero_i32, %h16q, %wqkvz_10, %gqz_10) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l89 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_10, %t](%nCZ_10, %t, %zero_i32, %h16q, %wqkvz_10, %gqz_10) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_10, %t](%nCZ_10, %t, %zero_i32, %h16q, %wqkvz_10, %gqz_10) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_10, %t](%nCZ_10, %t, %zero_i32, %h16q, %wqkvz_10, %gqz_10) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -107932,7 +107932,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_10, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l90 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_10, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_10, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_10, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -108236,7 +108236,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_11, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l97 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_11, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_11, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_11, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -108347,7 +108347,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_11, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l100 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_11, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_11, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_11, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -108657,7 +108657,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_12, %t](%nCZ_12, %t, %zero_i32, %h16q, %wqkvz_12, %gqz_12) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l107 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_12, %t](%nCZ_12, %t, %zero_i32, %h16q, %wqkvz_12, %gqz_12) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_12, %t](%nCZ_12, %t, %zero_i32, %h16q, %wqkvz_12, %gqz_12) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_12, %t](%nCZ_12, %t, %zero_i32, %h16q, %wqkvz_12, %gqz_12) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -108738,7 +108738,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_12, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l108 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_12, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_12, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_12, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -109048,7 +109048,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_13, %t](%nCZ_13, %t, %zero_i32, %h16q, %wqkvz_13, %gqz_13) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l115 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_13, %t](%nCZ_13, %t, %zero_i32, %h16q, %wqkvz_13, %gqz_13) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_13, %t](%nCZ_13, %t, %zero_i32, %h16q, %wqkvz_13, %gqz_13) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_13, %t](%nCZ_13, %t, %zero_i32, %h16q, %wqkvz_13, %gqz_13) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -109129,7 +109129,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_13, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l116 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_13, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_13, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_13, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -109439,7 +109439,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_14, %t](%nCZ_14, %t, %zero_i32, %h16q, %wqkvz_14, %gqz_14) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l123 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_14, %t](%nCZ_14, %t, %zero_i32, %h16q, %wqkvz_14, %gqz_14) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_14, %t](%nCZ_14, %t, %zero_i32, %h16q, %wqkvz_14, %gqz_14) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_14, %t](%nCZ_14, %t, %zero_i32, %h16q, %wqkvz_14, %gqz_14) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -109520,7 +109520,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_14, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l124 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_14, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_14, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_14, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -109824,7 +109824,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_15, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l131 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_15, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_15, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_15, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -109935,7 +109935,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_15, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l134 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_15, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_15, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_15, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -110245,7 +110245,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_16, %t](%nCZ_16, %t, %zero_i32, %h16q, %wqkvz_16, %gqz_16) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l141 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_16, %t](%nCZ_16, %t, %zero_i32, %h16q, %wqkvz_16, %gqz_16) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_16, %t](%nCZ_16, %t, %zero_i32, %h16q, %wqkvz_16, %gqz_16) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_16, %t](%nCZ_16, %t, %zero_i32, %h16q, %wqkvz_16, %gqz_16) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -110326,7 +110326,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_16, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l142 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_16, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_16, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_16, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -110636,7 +110636,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_17, %t](%nCZ_17, %t, %zero_i32, %h16q, %wqkvz_17, %gqz_17) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l149 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_17, %t](%nCZ_17, %t, %zero_i32, %h16q, %wqkvz_17, %gqz_17) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_17, %t](%nCZ_17, %t, %zero_i32, %h16q, %wqkvz_17, %gqz_17) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_17, %t](%nCZ_17, %t, %zero_i32, %h16q, %wqkvz_17, %gqz_17) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -110717,7 +110717,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_17, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l150 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_17, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_17, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_17, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -111027,7 +111027,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_18, %t](%nCZ_18, %t, %zero_i32, %h16q, %wqkvz_18, %gqz_18) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l157 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_18, %t](%nCZ_18, %t, %zero_i32, %h16q, %wqkvz_18, %gqz_18) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_18, %t](%nCZ_18, %t, %zero_i32, %h16q, %wqkvz_18, %gqz_18) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_18, %t](%nCZ_18, %t, %zero_i32, %h16q, %wqkvz_18, %gqz_18) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -111108,7 +111108,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_18, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l158 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_18, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_18, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_18, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -111412,7 +111412,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_19, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l165 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_19, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_19, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_19, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -111523,7 +111523,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_19, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l168 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_19, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_19, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_19, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -111833,7 +111833,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_20, %t](%nCZ_20, %t, %zero_i32, %h16q, %wqkvz_20, %gqz_20) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l175 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_20, %t](%nCZ_20, %t, %zero_i32, %h16q, %wqkvz_20, %gqz_20) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_20, %t](%nCZ_20, %t, %zero_i32, %h16q, %wqkvz_20, %gqz_20) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_20, %t](%nCZ_20, %t, %zero_i32, %h16q, %wqkvz_20, %gqz_20) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -111914,7 +111914,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_20, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l176 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_20, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_20, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_20, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -112224,7 +112224,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_21, %t](%nCZ_21, %t, %zero_i32, %h16q, %wqkvz_21, %gqz_21) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l183 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_21, %t](%nCZ_21, %t, %zero_i32, %h16q, %wqkvz_21, %gqz_21) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_21, %t](%nCZ_21, %t, %zero_i32, %h16q, %wqkvz_21, %gqz_21) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_21, %t](%nCZ_21, %t, %zero_i32, %h16q, %wqkvz_21, %gqz_21) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -112305,7 +112305,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_21, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l184 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_21, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_21, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_21, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -112615,7 +112615,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_22, %t](%nCZ_22, %t, %zero_i32, %h16q, %wqkvz_22, %gqz_22) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l191 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_22, %t](%nCZ_22, %t, %zero_i32, %h16q, %wqkvz_22, %gqz_22) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_22, %t](%nCZ_22, %t, %zero_i32, %h16q, %wqkvz_22, %gqz_22) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_22, %t](%nCZ_22, %t, %zero_i32, %h16q, %wqkvz_22, %gqz_22) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -112696,7 +112696,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_22, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l192 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_22, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_22, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_22, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -113000,7 +113000,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_23, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l199 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_23, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_23, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_23, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -113111,7 +113111,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_23, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l202 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_23, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_23, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_23, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -113421,7 +113421,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_24, %t](%nCZ_24, %t, %zero_i32, %h16q, %wqkvz_24, %gqz_24) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l209 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_24, %t](%nCZ_24, %t, %zero_i32, %h16q, %wqkvz_24, %gqz_24) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_24, %t](%nCZ_24, %t, %zero_i32, %h16q, %wqkvz_24, %gqz_24) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_24, %t](%nCZ_24, %t, %zero_i32, %h16q, %wqkvz_24, %gqz_24) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -113502,7 +113502,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_24, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l210 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_24, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_24, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_24, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -113812,7 +113812,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_25, %t](%nCZ_25, %t, %zero_i32, %h16q, %wqkvz_25, %gqz_25) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l217 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_25, %t](%nCZ_25, %t, %zero_i32, %h16q, %wqkvz_25, %gqz_25) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_25, %t](%nCZ_25, %t, %zero_i32, %h16q, %wqkvz_25, %gqz_25) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_25, %t](%nCZ_25, %t, %zero_i32, %h16q, %wqkvz_25, %gqz_25) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -113893,7 +113893,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_25, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l218 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_25, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_25, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_25, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -114203,7 +114203,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_26, %t](%nCZ_26, %t, %zero_i32, %h16q, %wqkvz_26, %gqz_26) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l225 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_26, %t](%nCZ_26, %t, %zero_i32, %h16q, %wqkvz_26, %gqz_26) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_26, %t](%nCZ_26, %t, %zero_i32, %h16q, %wqkvz_26, %gqz_26) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_26, %t](%nCZ_26, %t, %zero_i32, %h16q, %wqkvz_26, %gqz_26) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -114284,7 +114284,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_26, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l226 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_26, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_26, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_26, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -114588,7 +114588,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_27, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l233 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_27, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_27, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_27, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -114699,7 +114699,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_27, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l236 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_27, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_27, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_27, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -115009,7 +115009,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_28, %t](%nCZ_28, %t, %zero_i32, %h16q, %wqkvz_28, %gqz_28) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l243 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_28, %t](%nCZ_28, %t, %zero_i32, %h16q, %wqkvz_28, %gqz_28) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_28, %t](%nCZ_28, %t, %zero_i32, %h16q, %wqkvz_28, %gqz_28) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_28, %t](%nCZ_28, %t, %zero_i32, %h16q, %wqkvz_28, %gqz_28) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -115090,7 +115090,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_28, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l244 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_28, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_28, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_28, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -115400,7 +115400,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_29, %t](%nCZ_29, %t, %zero_i32, %h16q, %wqkvz_29, %gqz_29) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l251 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_29, %t](%nCZ_29, %t, %zero_i32, %h16q, %wqkvz_29, %gqz_29) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_29, %t](%nCZ_29, %t, %zero_i32, %h16q, %wqkvz_29, %gqz_29) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_29, %t](%nCZ_29, %t, %zero_i32, %h16q, %wqkvz_29, %gqz_29) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -115481,7 +115481,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_29, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l252 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_29, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_29, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_29, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -115791,7 +115791,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_30, %t](%nCZ_30, %t, %zero_i32, %h16q, %wqkvz_30, %gqz_30) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l259 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_30, %t](%nCZ_30, %t, %zero_i32, %h16q, %wqkvz_30, %gqz_30) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_30, %t](%nCZ_30, %t, %zero_i32, %h16q, %wqkvz_30, %gqz_30) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_30, %t](%nCZ_30, %t, %zero_i32, %h16q, %wqkvz_30, %gqz_30) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -115872,7 +115872,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_30, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l260 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_30, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_30, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_30, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -116176,7 +116176,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_31, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l267 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_31, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_31, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_31, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -116287,7 +116287,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_31, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l270 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_31, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_31, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_31, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -116597,7 +116597,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_32, %t](%nCZ_32, %t, %zero_i32, %h16q, %wqkvz_32, %gqz_32) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l277 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_32, %t](%nCZ_32, %t, %zero_i32, %h16q, %wqkvz_32, %gqz_32) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_32, %t](%nCZ_32, %t, %zero_i32, %h16q, %wqkvz_32, %gqz_32) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_32, %t](%nCZ_32, %t, %zero_i32, %h16q, %wqkvz_32, %gqz_32) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -116678,7 +116678,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_32, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l278 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_32, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_32, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_32, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -116988,7 +116988,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8[%nCZ_33, %t](%nCZ_33, %t, %zero_i32, %h16q, %wqkvz_33, %gqz_33) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
           } else {
             scf.if %le8_l285 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nCZ_33, %t](%nCZ_33, %t, %zero_i32, %h16q, %wqkvz_33, %gqz_33) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nCZ_33, %t](%nCZ_33, %t, %zero_i32, %h16q, %wqkvz_33, %gqz_33) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nCZ_33, %t](%nCZ_33, %t, %zero_i32, %h16q, %wqkvz_33, %gqz_33) : [index, index](index, index, i32, buffer, view<7077888xi8>, buffer)
             }
@@ -117069,7 +117069,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_33, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l286 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_33, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_33, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_33, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -117379,7 +117379,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_34, %t](%nCZ_34, %t, %zero_i32, %h16q, %wqkvz_34, %gqz_34) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l293 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_34, %t](%nCZ_34, %t, %zero_i32, %h16q, %wqkvz_34, %gqz_34) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_34, %t](%nCZ_34, %t, %zero_i32, %h16q, %wqkvz_34, %gqz_34) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_34, %t](%nCZ_34, %t, %zero_i32, %h16q, %wqkvz_34, %gqz_34) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -117460,7 +117460,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_34, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l294 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_34, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_34, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_34, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -117764,7 +117764,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_35, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l301 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_35, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_35, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_35, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -117875,7 +117875,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_35, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l304 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_35, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_35, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_35, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -118185,7 +118185,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_36, %t](%nCZ_36, %t, %zero_i32, %h16q, %wqkvz_36, %gqz_36) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l311 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_36, %t](%nCZ_36, %t, %zero_i32, %h16q, %wqkvz_36, %gqz_36) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_36, %t](%nCZ_36, %t, %zero_i32, %h16q, %wqkvz_36, %gqz_36) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_36, %t](%nCZ_36, %t, %zero_i32, %h16q, %wqkvz_36, %gqz_36) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -118266,7 +118266,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_36, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l312 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_36, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_36, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_36, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -118576,7 +118576,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_37, %t](%nCZ_37, %t, %zero_i32, %h16q, %wqkvz_37, %gqz_37) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l319 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_37, %t](%nCZ_37, %t, %zero_i32, %h16q, %wqkvz_37, %gqz_37) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_37, %t](%nCZ_37, %t, %zero_i32, %h16q, %wqkvz_37, %gqz_37) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_37, %t](%nCZ_37, %t, %zero_i32, %h16q, %wqkvz_37, %gqz_37) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -118657,7 +118657,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_37, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l320 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_37, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_37, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_37, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -118967,7 +118967,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q6_k_k2048_t4_q8[%nCZ_38, %t](%nCZ_38, %t, %zero_i32, %h16q, %wqkvz_38, %gqz_38) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
           } else {
             scf.if %le8_l327 {
-              kernel.launch @g_mv_q6_k_k2048_t8_q8[%nCZ_38, %t](%nCZ_38, %t, %zero_i32, %h16q, %wqkvz_38, %gqz_38) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
+              kernel.launch @g_mv_q6_k_k2048_t8_q8_rows4[%nCZ_38, %t](%nCZ_38, %t, %zero_i32, %h16q, %wqkvz_38, %gqz_38) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             } else {
               kernel.launch @g_mv_q6_k_k2048_t16_q8[%nCZ_38, %t](%nCZ_38, %t, %zero_i32, %h16q, %wqkvz_38, %gqz_38) : [index, index](index, index, i32, buffer, view<10321920xi8>, buffer)
             }
@@ -119048,7 +119048,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_38, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l328 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_38, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_38, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wout_38, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
@@ -119352,7 +119352,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
             kernel.launch @g_mv_q4_k_k2048_t4_q8_r2[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_39, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
           } else {
             scf.if %le8_l335 {
-              kernel.launch @g_mv_q4_k_k2048_t8_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_39, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
+              kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_39, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             } else {
               kernel.launch @g_mv_q4_k_k2048_t16_q8[%nQ2, %t](%nQ2, %t, %zero_i32, %h16q, %wq_39, %qg) : [index, index](index, index, i32, buffer, view<4718592xi8>, buffer)
             }
@@ -119463,7 +119463,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
         kernel.launch @g_mv_q4_k_k2048_t4_q8_r1[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_39, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
       } else {
         scf.if %le8_l338 {
-          kernel.launch @g_mv_q4_k_k2048_t8_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_39, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
+          kernel.launch @g_mv_q4_k_k2048_t8_q8_rows4[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_39, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         } else {
           kernel.launch @g_mv_q4_k_k2048_t16_q8[%nH, %t](%nH, %t, %zero_i32, %o16q, %wo_39, %y) : [index, index](index, index, i32, buffer, view<2359296xi8>, buffer)
         }
