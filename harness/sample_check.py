@@ -5,6 +5,8 @@
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.request
 
 PORT = os.environ.get("PORT", "8000")
@@ -20,7 +22,16 @@ def ask(prompt, setting):
     body.update(setting)
     request = urllib.request.Request(f"http://127.0.0.1:{PORT}/v1/chat/completions",
                                      json.dumps(body).encode(), {"Content-Type": "application/json"})
-    return json.loads(urllib.request.urlopen(request, timeout=600).read())["choices"][0]["message"].get("content") or ""
+    for attempt in range(120):
+        try:
+            reply = json.loads(urllib.request.urlopen(request, timeout=600).read())
+            break
+        except urllib.error.HTTPError as error:
+            text = error.read().decode(errors="replace")
+            if error.code != 503 or attempt == 119 or "loom_route_error" in text:
+                raise SystemExit(f"request failed with HTTP {error.code}: {text}")
+            time.sleep(5)
+    return reply["choices"][0]["message"].get("content") or ""
 
 
 runs = []
