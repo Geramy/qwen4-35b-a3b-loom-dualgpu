@@ -434,6 +434,20 @@ Checked against step38's per-kernel times (derived, a card a step): the split pa
 
 All of it together is about 70-140 µs a step, 0.7-1.5% at c8; not built.
 
+### Scaling with streams (measured, step58)
+
+Current main (s53) against the one-card base (one27), drafting off, ctx 8k, median of rounds 1-2, tok/s:
+
+| streams | one card | two cards | ratio |
+|---|---|---|---|
+| 8 | 616.9 | 820.2 | 1.33 |
+| 16 | 687.1 | 955.4 | 1.39 |
+| 32 | 757.2 | 1,065.1 | 1.41 |
+
+The ratio rises with streams, as the fit predicts (the fixed per-step cost does not grow with rows; the expert bytes do), but stays well below 1.8.
+
+Derived from the same runs: two independent one-card replicas would serve 2 × 616.9 = 1,233.8 tok/s at 16 streams in total (8 each) and 2 × 687.1 = 1,374.2 tok/s at 32 (16 each), against 955.4 and 1,065.1 tok/s for the two-card split at the same totals, about 29% more in both cases. The split's case rests on what replicas cannot do: hold the model's state for one long context or one batch on half the weight memory per card.
+
 ## Refuted
 
 Measured on W7900 cards 0 and 3, chat-r9700, rows 8, context 16k, decode tok/s
