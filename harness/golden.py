@@ -48,6 +48,18 @@ def holds(index, reply):
     return all(any(word in text for word in group) for group in FACTS[index])
 
 
+def status_text():
+    try:
+        return urllib.request.urlopen(f"http://127.0.0.1:{PORT}/v1/status", timeout=20).read().decode(errors="replace")
+    except Exception as error:
+        return f"unavailable ({error})"
+
+
+def registration_failed():
+    text = status_text()
+    return '"registration":"failed"' in text.replace(" ", "")
+
+
 def ask(prompt):
     body = {"model": MODEL, "messages": [{"role": "user", "content": prompt}],
             "max_tokens": MAX_TOKENS, "temperature": 0}
@@ -58,8 +70,9 @@ def ask(prompt):
             reply = json.loads(urllib.request.urlopen(request, timeout=1800).read())
             break
         except urllib.error.HTTPError as error:
-            if error.code != 503 or attempt == 119:
-                raise
+            text = error.read().decode(errors="replace")
+            if error.code != 503 or attempt == 119 or "loom_route_error" in text or registration_failed():
+                raise SystemExit(f"request failed with HTTP {error.code}: {text}\nstatus: {status_text()}")
             time.sleep(5)
     message = reply["choices"][0]["message"]
     return {"reasoning": message.get("reasoning_content") or "", "content": message.get("content") or "",
