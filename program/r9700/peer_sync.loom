@@ -14,12 +14,12 @@
 // peer sends only after it finished reading half h at reduce n. The halves are
 // sized by the largest epoch: consecutive steps may run different shapes.
 //
-// A reduce of at most 16 rows (and 2 * rows <= R) is in band: every 8-byte word
-// is two bf16 and the reduce's tag, stored and loaded whole, so a word bearing
-// the expected tag is complete and no flag has to be ordered after the payload.
-// The tag is 2 * E + 1, E the stage counter, and the receiver zeroes each word
-// it consumed, so a slot holds the tag only once the peer has written this
-// reduce; the in-band rows are zeroed once, at E = 0, before the peer is
+// A reduce of at most 16 rows (and 2 * rows <= R) is in band: each row is
+// written as plain bf16 into the peer's in-band row, and after a system-scope
+// release one word at byte 4096 of that row is set to the reduce's tag. The tag
+// is 2 * E + 1, E the stage counter, and the receiver clears the flag once every
+// lane has read the row, so a flag holds the tag only once the peer has written
+// this reduce; the in-band rows are zeroed once, at E = 0, before the peer is
 // released into them. A fault (word 18) stops every later wait, so a broken
 // ring yields NaN rather than a stall.
 //
@@ -470,48 +470,50 @@ command.def public target(@device) @llm_peer_plan() launch(%metadata: buffer, %d
   command.return
 }
 
-// Writes this card's partial rows into the peer's in-band rows, each 8-byte
-// word two bf16 and the stage's tag.
+// Each workgroup pushes one row as plain bf16 into the peer's in-band row,
+// then, once every lane's store is released, one lane raises the row's flag
+// at byte 4096 of that row to the stage's tag.
 kernel.def export("llm_peer_send") @llm_peer_send(%rows: index) {
   %c1 = index.constant 1 : index
   %threads = index.constant 256 : index
   kernel.launch.config workgroups(%rows, %c1, %c1) workgroup_size(%threads, %c1, %c1) : index
 } launch(%partial: buffer, %published: buffer, %digest_word: buffer, %half: index) {
   %c0 = index.constant 0 : index
-  %c1 = index.constant 1 : index
-  %c2 = index.constant 2 : index
-  %c256 = index.constant 256 : index
   %zero = index.constant 0 : offset
   %c16 = index.constant 16 : offset
+  %c32 = index.constant 32 : offset
+  %flag_offset = index.constant 4096 : offset
   %row_bytes = index.constant 8192 : offset
   %row = kernel.workgroup.id<x> : index
-  %lane = kernel.workitem.id<x> : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
   %words = buffer.view %digest_word[%zero] : buffer -> view<8xi32>
   %tag = view.load %words[2] : view<8xi32> -> i32
   %row_origin = index.scale %row, %row_bytes : index, offset -> offset
   %band_origin = func.call @llm_peer_band_row(%row, %half) : (index, index) -> (offset)
-  scf.for %k = [%c0 to %c2 step %c1] {
-    %unit = index.madd %k, %c256, %lane : index
-    %byte = index.scale %unit, %c16 : index, offset -> offset
-    %from_at = index.add %row_origin, %byte : offset
-    %to_at = index.add %band_origin, %byte : offset
-    %from = buffer.view %partial[%from_at] : buffer -> view<4xf32>
-    %to = buffer.view %published[%to_at] : buffer -> view<4xi32>
-    %wide = vector.load %from[%c0] : view<4xf32> -> vector<4xf32>
-    %narrow = vector.fptrunc %wide : vector<4xf32> to vector<4xbf16>
-    %bits = vector.bitcast %narrow : vector<4xbf16> to vector<2xi32>
-    %low = vector.extract %bits[0] : vector<2xi32> -> i32
-    %high = vector.extract %bits[1] : vector<2xi32> -> i32
-    %packet = vector.from_elements %low, %tag, %high, %tag : vector<4xi32>
-    vector.store %packet, %to[%c0] {cache_scope = system, cache_temporal = writeback} : vector<4xi32>, view<4xi32>
+  %src_byte = index.scale %lane, %c32 : index, offset -> offset
+  %from_at = index.add %row_origin, %src_byte : offset
+  %dst_byte = index.scale %lane, %c16 : index, offset -> offset
+  %to_at = index.add %band_origin, %dst_byte : offset
+  %from = buffer.view %partial[%from_at] : buffer -> view<8xf32>
+  %to = buffer.view %published[%to_at] : buffer -> view<4xi32>
+  %wide = vector.load %from[%c0] : view<8xf32> -> vector<8xf32>
+  %narrow = vector.fptrunc %wide : vector<8xf32> to vector<8xbf16>
+  %bits = vector.bitcast %narrow : vector<8xbf16> to vector<4xi32>
+  vector.store %bits, %to[%c0] {cache_scope = system, cache_temporal = writeback} : vector<4xi32>, view<4xi32>
+  kernel.barrier<global> scope(workgroup) ordering(release)
+  %lead = index.cmp eq, %lane, %c0 : index
+  scf.if %lead {
+    %flag_at = index.add %band_origin, %flag_offset : offset
+    %flag = buffer.view %published[%flag_at] : buffer -> view<1xi32>
+    view.atomic.store %tag, %flag[0] {ordering = release, scope = system} : i32, view<1xi32>
   }
   kernel.return
 }
 
-// partial = bf16(partial) + peer, once every word this lane reads bears the
-// tag; then zeroes what it read, so the slot's next use cannot match early.
-// Bounded; expiry poisons the rest of the stage and, through word 18, every
-// later wait.
+// partial = bf16(partial) + peer once the row's flag bears the tag; then the
+// flag is cleared, so the slot's next use cannot match early. Bounded; expiry
+// poisons the rest of the stage and, through word 18, every later wait.
 kernel.def export("llm_peer_receive") @llm_peer_receive(%rows: index) {
   %c1 = index.constant 1 : index
   %threads = index.constant 256 : index
@@ -519,10 +521,10 @@ kernel.def export("llm_peer_receive") @llm_peer_receive(%rows: index) {
 } launch(%partial: buffer, %own: buffer, %flags: buffer, %digest_word: buffer, %half: index) {
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
-  %c2 = index.constant 2 : index
   %zero = index.constant 0 : offset
   %c16 = index.constant 16 : offset
-  %second = index.constant 4096 : offset
+  %c32 = index.constant 32 : offset
+  %flag_offset = index.constant 4096 : offset
   %row_bytes = index.constant 8192 : offset
   %limit = index.constant 67108864 : index
   %zero32 = scalar.constant 0 : i32
@@ -538,61 +540,48 @@ kernel.def export("llm_peer_receive") @llm_peer_receive(%rows: index) {
   %stage_fault = view.load %words[4] : view<8xi32> -> i32
   %poisoned = scalar.cmpi ne, %stage_fault, %zero32 : i32
   %patient = scalar.xori %poisoned, %true : i1
-  %nan_lanes = vector.splati 2143289344 : vector<4xi32>
-  %nan = vector.bitcast %nan_lanes : vector<4xi32> to vector<4xf32>
+  %nan_lanes = vector.splati 2143289344 : vector<8xi32>
+  %nan = vector.bitcast %nan_lanes : vector<8xi32> to vector<8xf32>
   %row = kernel.workgroup.id<x> : index
-  %lane = kernel.workitem.id<x> : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
   %row_origin = index.scale %row, %row_bytes : index, offset -> offset
   %band_origin = func.call @llm_peer_band_row(%row, %half) : (index, index) -> (offset)
-  %lane_byte = index.scale %lane, %c16 : index, offset -> offset
-  %low_mine_at = index.add %row_origin, %lane_byte : offset
-  %high_mine_at = index.add %low_mine_at, %second : offset
-  %low_at = index.add %band_origin, %lane_byte : offset
-  %high_at = index.add %low_at, %second : offset
-  %low_view = buffer.view %own[%low_at] : buffer -> view<4xi32>
-  %high_view = buffer.view %own[%high_at] : buffer -> view<4xi32>
-  %c4 = index.constant 4 : offset
-  %tag_word_at = index.add %low_at, %c4 : offset
-  %tag_word = buffer.view %own[%tag_word_at] : buffer -> view<1xi32>
-  %polls, %low, %high, %landed = scf.while(%i = %c0 : index) -> (index, vector<4xi32>, vector<4xi32>, i1) {
+  %flag_at = index.add %band_origin, %flag_offset : offset
+  %flag = buffer.view %own[%flag_at] : buffer -> view<1xi32>
+  %polls, %last, %landed = scf.while(%i = %c0 : index) -> (index, i32, i1) {
     // A GLC load bypasses GL0 but not GL1 on gfx11; only an acquire's
     // invalidates let a repeated read see the peer's write.
-    %first_tag = view.atomic.load %tag_word[0] {ordering = acquire, scope = system} : view<1xi32> -> i32
-    %a = vector.load<volatile> %low_view[%c0] {cache_scope = system, cache_temporal = bypass} : view<4xi32> -> vector<4xi32>
-    %b = vector.load<volatile> %high_view[%c0] {cache_scope = system, cache_temporal = bypass} : view<4xi32> -> vector<4xi32>
-    %t_first = scalar.cmpi eq, %first_tag, %tag : i32
-    %a1 = vector.extract %a[1] : vector<4xi32> -> i32
-    %a3 = vector.extract %a[3] : vector<4xi32> -> i32
-    %b1 = vector.extract %b[1] : vector<4xi32> -> i32
-    %b3 = vector.extract %b[3] : vector<4xi32> -> i32
-    %t_a1 = scalar.cmpi eq, %a1, %tag : i32
-    %t_a3 = scalar.cmpi eq, %a3, %tag : i32
-    %t_b1 = scalar.cmpi eq, %b1, %tag : i32
-    %t_b3 = scalar.cmpi eq, %b3, %tag : i32
-    %t_a = scalar.andi %t_a1, %t_a3 : i1
-    %t_b = scalar.andi %t_b1, %t_b3 : i1
-    %t_ab = scalar.andi %t_a, %t_b : i1
-    %ready = scalar.andi %t_ab, %t_first : i1
+    %seen_flag = view.atomic.load %flag[0] {ordering = acquire, scope = system} : view<1xi32> -> i32
+    %ready = scalar.cmpi eq, %seen_flag, %tag : i32
     %waiting = scalar.xori %ready, %true : i1
     %under = index.cmp ult, %i, %limit : index
     %allowed = scalar.andi %under, %patient : i1
     %more = scalar.andi %allowed, %waiting : i1
-    scf.condition %more, %i, %a, %b, %ready : i1, index, vector<4xi32>, vector<4xi32>, i1
-  } do(%visited: index, %seen_low: vector<4xi32>, %seen_high: vector<4xi32>, %seen_ready: i1) {
+    scf.condition %more, %i, %seen_flag, %ready : i1, index, i32, i1
+  } do(%visited: index, %seen_value: i32, %seen_ready: i1) {
     %next = index.add %visited, %c1 : index
     scf.yield %next : index
   }
-  %blank = vector.splati 0 : vector<4xi32>
-  vector.store %blank, %low_view[%c0] {cache_scope = system, cache_temporal = writeback} : vector<4xi32>, view<4xi32>
-  vector.store %blank, %high_view[%c0] {cache_scope = system, cache_temporal = writeback} : vector<4xi32>, view<4xi32>
+  %data_byte = index.scale %lane, %c16 : index, offset -> offset
+  %data_at = index.add %band_origin, %data_byte : offset
+  %data = buffer.view %own[%data_at] : buffer -> view<4xi32>
+  %theirs_bits = vector.load<volatile> %data[%c0] {cache_scope = system, cache_temporal = bypass} : view<4xi32> -> vector<4xi32>
+  %theirs_narrow = vector.bitcast %theirs_bits : vector<4xi32> to vector<8xbf16>
+  %theirs = vector.extf %theirs_narrow : vector<8xbf16> to vector<8xf32>
+  %mine_byte = index.scale %lane, %c32 : index, offset -> offset
+  %mine_at = index.add %row_origin, %mine_byte : offset
+  %mine_view = buffer.view %partial[%mine_at] : buffer -> view<8xf32>
+  %mine_wide = vector.load %mine_view[%c0] : view<8xf32> -> vector<8xf32>
+  %mine_narrow = vector.fptrunc %mine_wide : vector<8xf32> to vector<8xbf16>
+  %mine = vector.extf %mine_narrow : vector<8xbf16> to vector<8xf32>
+  %sum = vector.addf %mine, %theirs : vector<8xf32>
   %missing = scalar.xori %landed, %true : i1
   %expired = scalar.andi %missing, %patient : i1
   scf.if %expired {
     view.store %one32, %words[4] : i32, view<8xi32>
     %w_polls = index.constant 9 : index
     %w_where = index.constant 10 : index
-    %w_third = index.constant 14 : index
-    %w_fourth = index.constant 15 : index
     %receive_mark = scalar.constant 184549376 : i32
     %c256_32 = scalar.constant 256 : i32
     %polls32 = index.cast %polls : index to i32
@@ -601,43 +590,21 @@ kernel.def export("llm_peer_receive") @llm_peer_receive(%rows: index) {
     %row_bits = scalar.muli %row32, %c256_32 : i32
     %marked = scalar.addi %receive_mark, %row_bits : i32
     %where = scalar.addi %marked, %half32 : i32
-    %seen = vector.extract %low[1] : vector<4xi32> -> i32
-    %seen_third = vector.extract %low[3] : vector<4xi32> -> i32
-    %seen_fourth = vector.extract %high[1] : vector<4xi32> -> i32
     func.call @llm_peer_report(%flags, %shard, %w_polls, %polls32) : (buffer, index, index, i32)
     func.call @llm_peer_report(%flags, %shard, %w_where, %where) : (buffer, index, index, i32)
-    func.call @llm_peer_report(%flags, %shard, %w_seen, %seen) : (buffer, index, index, i32)
+    func.call @llm_peer_report(%flags, %shard, %w_seen, %last) : (buffer, index, index, i32)
     func.call @llm_peer_report(%flags, %shard, %w_want, %tag) : (buffer, index, index, i32)
-    func.call @llm_peer_report(%flags, %shard, %w_third, %seen_third) : (buffer, index, index, i32)
-    func.call @llm_peer_report(%flags, %shard, %w_fourth, %seen_fourth) : (buffer, index, index, i32)
     func.call @llm_peer_report(%flags, %shard, %w_timeout, %one32) : (buffer, index, index, i32)
     func.call @llm_peer_fault(%flags, %shard, %code_expiry) : (buffer, index, i32)
   }
   %faulted = scalar.ori %poisoned, %missing : i1
-  %low_0 = vector.extract %low[0] : vector<4xi32> -> i32
-  %low_2 = vector.extract %low[2] : vector<4xi32> -> i32
-  %high_0 = vector.extract %high[0] : vector<4xi32> -> i32
-  %high_2 = vector.extract %high[2] : vector<4xi32> -> i32
-  %low_bits = vector.from_elements %low_0, %low_2 : vector<2xi32>
-  %high_bits = vector.from_elements %high_0, %high_2 : vector<2xi32>
-  %low_theirs_narrow = vector.bitcast %low_bits : vector<2xi32> to vector<4xbf16>
-  %high_theirs_narrow = vector.bitcast %high_bits : vector<2xi32> to vector<4xbf16>
-  %low_theirs = vector.extf %low_theirs_narrow : vector<4xbf16> to vector<4xf32>
-  %high_theirs = vector.extf %high_theirs_narrow : vector<4xbf16> to vector<4xf32>
-  %low_mine_view = buffer.view %partial[%low_mine_at] : buffer -> view<4xf32>
-  %high_mine_view = buffer.view %partial[%high_mine_at] : buffer -> view<4xf32>
-  %low_wide = vector.load %low_mine_view[%c0] : view<4xf32> -> vector<4xf32>
-  %high_wide = vector.load %high_mine_view[%c0] : view<4xf32> -> vector<4xf32>
-  %low_narrow = vector.fptrunc %low_wide : vector<4xf32> to vector<4xbf16>
-  %high_narrow = vector.fptrunc %high_wide : vector<4xf32> to vector<4xbf16>
-  %low_mine = vector.extf %low_narrow : vector<4xbf16> to vector<4xf32>
-  %high_mine = vector.extf %high_narrow : vector<4xbf16> to vector<4xf32>
-  %low_sum = vector.addf %low_mine, %low_theirs : vector<4xf32>
-  %high_sum = vector.addf %high_mine, %high_theirs : vector<4xf32>
-  %low_value = scf.select %faulted, %nan, %low_sum : vector<4xf32>
-  %high_value = scf.select %faulted, %nan, %high_sum : vector<4xf32>
-  vector.store %low_value, %low_mine_view[%c0] : vector<4xf32>, view<4xf32>
-  vector.store %high_value, %high_mine_view[%c0] : vector<4xf32>, view<4xf32>
+  %value = scf.select %faulted, %nan, %sum : vector<8xf32>
+  vector.store %value, %mine_view[%c0] : vector<8xf32>, view<8xf32>
+  kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+  %lead = index.cmp eq, %lane, %c0 : index
+  scf.if %lead {
+    view.atomic.store %zero32, %flag[0] {ordering = relaxed, scope = system} : i32, view<1xi32>
+  }
   kernel.return
 }
 
