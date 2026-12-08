@@ -412,6 +412,18 @@ comes last.
 
 ---
 
+### What an exchange costs
+
+Measured card 0 ↔ 3 (step48 microbenchmark, step49 in-program counters):
+
+- the signalling floor is 1.9-2.3 µs one way (flag in host memory 1.88 µs, flag in the receiver's VRAM with an acquire poll 2.33 µs); a plain poll never sees the update, an acquire or read-modify-write poll does, at 300-400 ns a poll;
+- 32 KB one way is 5.0-5.8 µs (16 × 2 KB chunks 5.01 µs, 8 × 4 KB 5.81 µs), of which the sender's release drain is about 1.0-1.4 µs and the receiver's uncached read of 4 KB after the flag 1.1-1.8 µs;
+- a launch and barrier cost about 0.6-0.86 µs on each side;
+- the program's c8 exchange (send 2.5 µs + receive 5.5-6.0 µs) sits at that floor plus its launches;
+- the cards are not paced alike: at c8 card 1's receive waits 5.42 µs from start to flag against card 0's 3.38 µs, with waits over 2 µs in 239 against 187 of 300 sampled exchanges, so card 0 runs about 2 µs behind an exchange. Card 0 (e3:00.0) runs 13-16 °C hotter and about 5% lower in sclk at the 240 W cap.
+
+The s49 counter build's send-duration, send-start-to-receive-end and over-20 µs words came out corrupt (an overflow or a wrong readout word); any reuse needs that fixed first.
+
 ## Refuted
 
 Measured on W7900 cards 0 and 3, chat-r9700, rows 8, context 16k, decode tok/s
@@ -432,6 +444,7 @@ at 1/2/4/8 streams.
 | Host CPU placement causes the two-card c1 swing between server starts (step30, s27, drafting off, medians of rounds 1-3 per start) | no: unpinned 189.4 / 202.5 / 203.6, pinned to one CCD (`taskset 0-7,32-39`) 193.0 / 204.7 / 192.4; both bimodal at about 190 or 204, steady within a start; c8 786.6 against 794.9; host load average 0.66 → 6.61 from other users during the run |
 | Shift work from the hotter, slower card 0 (about 5% lower sclk at the 240 W cap) to card 3 with an uneven split | not buildable where it matters: each card's expert share is 256 channels, and the down projection's K-cut must fall on 256-element Q4_K/Q6_K super-blocks, so 256/256 is the only split short of 0/512 (the shared expert likewise); a card owns one KV head with its 8 query heads, so moving query heads splits a KV group and duplicates K/V; GDN heads go in blocks of 8. Only the head's vocabulary rows cut freely, one exchange a step. step48 put most of the c8 exchange in P2P latency and launches rather than skew. Dropped |
 | Raise the in-band flag in host memory instead of the peer's VRAM (2.33 → 1.88 µs measured floor, about 0.45 µs an exchange, about 36 µs a step, ≈0.4% at c8) | skipped: it needs a new ring-shared host region in loom-serve (a host-storage root cannot adopt storage another model owns, hrx `loom/src/loom/runtime/program/storage.c:94-100`), and with the payload in peer VRAM and the flag in host memory their order would rest only on the sender's release drain, since PCIe does not order writes to different destinations |
+| Fold the receive into the decode hyper-connection pre/post's prologue (s54: g_hc_pp_post_q8_x16_rx polls the row's chunk flags and adds the peer's halves; the send clears its own flags of the other half) | slower, bit-exact: the folded kernel costs 6.26 µs at c1 and 10.38 µs at c8 against pre/post plus receive at 6.16 and 9.44 µs; device time a token 8.666 → 9.011 ms at c1 and 2.116 → 2.220 ms at c8. The wait is not removed, and all four of a token's workgroups poll and read the peer's data |
 | The bimodality is the physical placement of weights or workspace in the elastic store (step32, step33) | no: a fixed store pool is rejected by design (`pool 'store.0' is a fixed state region`); dispatch events of six starts put the slow mode in `llm_peer_stage`, 42.2 → 185.0 µs a step on card 0 (fastest against slowest start), +142.8 of the +158 µs busy; every other kernel moves 2-10% with launches per execution also ~5% higher. The slow mode is a cross-shard skew at the stage handshake, fixed for the life of a server: one card arrives about 140 µs after the other every step |
 
 ## Blocked
