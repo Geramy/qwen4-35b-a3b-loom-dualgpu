@@ -424,6 +424,16 @@ Measured card 0 ↔ 3 (step48 microbenchmark, step49 in-program counters):
 
 The s49 counter build's send-duration, send-start-to-receive-end and over-20 µs words came out corrupt (an overflow or a wrong readout word); any reuse needs that fixed first.
 
+### Occupancy of the split decode kernels at c8
+
+Checked against step38's per-kernel times (derived, a card a step): the split path is not starved of workgroups.
+
+- `g_gdn_recurrence` already runs 16 heads × 8 column tiles × 8 spans = 1,024 one-wave workgroups at c8. Each launch reads and writes 16.8 MB of f32 state (22.8 µs at 734.6 GB/s against 29.82 µs measured, about 77% of bandwidth), and it halves cleanly with the head split (54.92 µs on one card).
+- `g_attention_split_sk_tp` runs tokens × 1 KV head × 64 splits = 512 workgroups of 256 lanes; one card, with twice the work, is only 12% slower, so a fixed per-split cost dominates at short context, not occupancy. Fewer splits might save about 0.5% but change the softmax combine order; not taken.
+- `g_gdn_conv` (3.13 µs), `g_gdn_qk_norm` (1.76 µs) and `g_gdn_norm_gate` (1.6 µs) sit at or near the launch floor; the K/V projections (64 workgroups) could gain about 2 µs each from split-K.
+
+All of it together is about 70-140 µs a step, 0.7-1.5% at c8; not built.
+
 ## Refuted
 
 Measured on W7900 cards 0 and 3, chat-r9700, rows 8, context 16k, decode tok/s
