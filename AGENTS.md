@@ -47,7 +47,7 @@ systemctl --user enable qwen4-serve qwen4-router  # start at boot (needs loginct
   (`pkg/`, with `parameter` linked to `WEIGHTS_DIR`), the binaries (`bin/`),
   the descriptors, the K/V spill directory, and the two user units.
 - `deploy/gfx1100/devices.json` pins the cards (`amdgpu://0` and `amdgpu://3`)
-  and the pools: a 36 GiB elastic model pool, a 20 GiB fixed K/V pool and an
+  and the pools: a 36 GiB elastic model pool, a 28 GiB fixed K/V pool and an
   uncached ring pool per card.
 - `deploy-s0.json`/`deploy-s1.json` are the two shards: 32 rows, 32,768-token
   context (the program's maximum), MTP drafting, K/V parked to 40 GB of RAM
