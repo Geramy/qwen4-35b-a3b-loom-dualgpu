@@ -1,9 +1,10 @@
 #!/bin/bash
 # Restarts qwen4-serve with K/V parking off if loom-serve's resident host memory
-# passes LIMIT_GB (default 60). Runs as the qwen4-watchdog user unit.
+# passes LIMIT_PERCENT of host RAM (default 40, above the 35% parking budget).
+# Runs as the qwen4-watchdog user unit.
 set -u
 S=$HOME/qwen4/service
-LIMIT_KB=$(( ${LIMIT_GB:-60} * 1024 * 1024 ))
+LIMIT_KB=$(( $(awk '/^MemTotal:/{print $2}' /proc/meminfo) * ${LIMIT_PERCENT:-40} / 100 ))
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 while true; do
   pid=$(systemctl --user show -p MainPID --value qwen4-serve)

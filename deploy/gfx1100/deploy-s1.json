@@ -17,7 +17,7 @@
     "session_cache_capacity": 4,
     "prefix_cache_capacity": 8,
     "spill_directory": "%h/qwen4/service/spill",
-    "spill_ram_bytes": 40000000000,
+    "spill_ram_percent": 35,
     "spill_file_prefix": "qwen4"
   },
   "shards": 2,

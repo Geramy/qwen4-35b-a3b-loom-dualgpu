@@ -30,7 +30,7 @@ layout): for example 8 conversations at 262k, 32 at 65k, or 16 at 16k plus 4 at
 and 2,274 at 137k.
 
 When the pool is full, the oldest idle conversation is parked to host memory,
-and to disk once the 40 GB RAM budget is used; it is restored, not recomputed,
+and to disk once its RAM budget (35% of host memory) is used; it is restored, not recomputed,
 when it returns. Nothing is parked while the pool has room.
 
 ## Building loom-serve and loom-router
@@ -59,7 +59,7 @@ Set `HRX_REPO` to build from another clone, or `BAZEL` to point at bazelisk.
 0 and 3 (32 rows, 262,144-token context, MTP drafting, an 18 GiB model pool and
 a 26 GiB K/V pool per card, K/V parked to RAM and disk under pressure) behind
 `loom-router` on port 8000, as model `qwen4-35b-a3b`. `qwen4-watchdog` restarts
-the service with parking off if loom-serve's host memory passes 60 GB. The API
+the service with parking off if loom-serve's host memory passes 40% of host RAM. The API
 is OpenAI-compatible:
 
     curl http://HOST:8000/v1/chat/completions -H "Content-Type: application/json" \
