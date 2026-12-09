@@ -35,8 +35,7 @@ git clone git@github.com:Geramy/qwen4-35b-a3b-loom-dualgpu.git
 cd qwen4-35b-a3b-loom-dualgpu
 scripts/build_hrx.sh ~/hrx-system                 # -> ~/hrx-system/out/{loom-serve,loom-router}
 deploy/gfx1100/install.sh WEIGHTS_DIR ~/hrx-system/out
-systemctl --user start qwen4-serve qwen4-router
-systemctl --user enable qwen4-serve qwen4-router  # start at boot (needs loginctl enable-linger)
+systemctl --user enable --now qwen4-serve qwen4-router qwen4-watchdog  # boot start needs loginctl enable-linger
 ```
 
 - `WEIGHTS_DIR` holds the files named in `package/model.json.lock`:
@@ -45,14 +44,19 @@ systemctl --user enable qwen4-serve qwen4-router  # start at boot (needs loginct
   if the tokenizer lives elsewhere.
 - `install.sh` writes everything under `~/qwen4/service`: the package
   (`pkg/`, with `parameter` linked to `WEIGHTS_DIR`), the binaries (`bin/`),
-  the descriptors, the K/V spill directory, and the two user units.
+  the descriptors, the K/V spill directory, the watchdog and the three user
+  units.
 - `deploy/gfx1100/devices.json` pins the cards (`amdgpu://0` and `amdgpu://3`)
   and the pools: an 18 GiB elastic model pool, a 26 GiB fixed K/V pool and an
   uncached ring pool per card.
 - `deploy-s0.json`/`deploy-s1.json` are the two shards: 32 rows, 262,144-token
-  context (the program's maximum), MTP drafting. K/V parking to RAM and disk is
-  off until loom-serve stops snapshotting each prefill epoch to RAM; re-enable
-  it with `spill_directory`, `spill_ram_bytes` and `spill_file_prefix`.
+  context (the program's maximum), MTP drafting. K/V is parked to RAM (40 GB),
+  then disk, only when the K/V pool needs room. This needs the
+  `loom-serve-kv-pools-parking` branch at `f00f4bcbcc` or later; earlier builds
+  snapshot every prefill epoch to RAM and exhaust host memory on long prompts.
+- `qwen4-watchdog` (`watchdog.sh`) checks loom-serve's resident host memory every
+  30 s; past 60 GB it removes the spill keys from the shard descriptors and
+  restarts the service with parking off, logging to `watchdog.log`.
 - loom-serve listens on `127.0.0.1:8001`; `loom-router` serves
   `0.0.0.0:8000` with the model name `qwen4-35b-a3b`.
 - The first request after a start compiles the program (about 40 s).

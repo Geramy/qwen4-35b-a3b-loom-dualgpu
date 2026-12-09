@@ -15,7 +15,23 @@ Decode in tokens/s summed over all streams, prefill in prompt tokens/s.
 | no drafting | 2 | 191.5 | 322.4 | 496.5 | 762.7 | 948.6 | 1,065.5 | 8,378 |
 
 Q4_K_M, 32 rows, 8k context, `loom-serve` built by `scripts/build_hrx.sh`,
-measured 2026-12-08 with `harness/bench.py`.
+measured 2026-12-08 with `harness/bench.py`, before the per-card K/V and the
+262,144-token context below (those change no arithmetic at short context).
+
+## Context and K/V
+
+Each conversation can hold up to **262,144 tokens**. Each card stores only its
+own attention head's K/V and its own half of the recurrent state, 12,288 bytes
+of K/V per token including the draft layer. With the 26 GiB K/V pool per card
+the pair holds about 2.08 million tokens at once (derived from the storage
+layout): for example 8 conversations at 262k, 32 at 65k, or 16 at 16k plus 4 at
+200k, since conversations share one pool. Recall was checked by needle at
+68,345, 136,515 and 214,606 prompt tokens; prefill runs at 4,882 tokens/s at 34k
+and 2,274 at 137k.
+
+When the pool is full, the oldest idle conversation is parked to host memory,
+and to disk once the 40 GB RAM budget is used; it is restored, not recomputed,
+when it returns. Nothing is parked while the pool has room.
 
 ## Building loom-serve and loom-router
 
@@ -27,7 +43,7 @@ program needs and builds both tools. It needs git, `bazelisk` and `lld`.
 
 | branch on [Geramy/hrx-system](https://github.com/Geramy/hrx-system) | adds |
 |---|---|
-| `loom-serve-kv-pools-parking` | the two-card ring (`loom.shards`, `loom.shard`), separate model and K/V pools, K/V parking to RAM and disk |
+| `loom-serve-kv-pools-parking` | the two-card ring (`loom.shards`, `loom.shard`), separate model and K/V pools, K/V parking to RAM and disk under pool pressure |
 | `loom-serve-cancel-on-close` | stops generation when the client disconnects |
 | `loom-router-cancel` | `loom-router`, forwarding client disconnects to the replica |
 
@@ -36,13 +52,15 @@ Set `HRX_REPO` to build from another clone, or `BAZEL` to point at bazelisk.
 ## Running the service
 
     deploy/gfx1100/install.sh WEIGHTS_DIR ~/hrx-system/out
-    systemctl --user start qwen4-serve qwen4-router
+    systemctl --user enable --now qwen4-serve qwen4-router qwen4-watchdog
 
 `WEIGHTS_DIR` holds the GGUF files and `tokenizer.json` named in
 `package/model.json.lock`. The service runs one tensor-parallel replica on GPUs
-0 and 3 (32 rows, 32,768-token context, MTP drafting, K/V parked to RAM and
-disk) behind `loom-router` on port 8000, as model `qwen4-35b-a3b`. The API is
-OpenAI-compatible:
+0 and 3 (32 rows, 262,144-token context, MTP drafting, an 18 GiB model pool and
+a 26 GiB K/V pool per card, K/V parked to RAM and disk under pressure) behind
+`loom-router` on port 8000, as model `qwen4-35b-a3b`. `qwen4-watchdog` restarts
+the service with parking off if loom-serve's host memory passes 60 GB. The API
+is OpenAI-compatible:
 
     curl http://HOST:8000/v1/chat/completions -H "Content-Type: application/json" \
       -d '{"model":"qwen4-35b-a3b","messages":[{"role":"user","content":"Hello"}],"stream":true}'

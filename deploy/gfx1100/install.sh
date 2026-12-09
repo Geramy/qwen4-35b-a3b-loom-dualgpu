@@ -21,12 +21,13 @@ cp "$TOKENIZER" "$S/pkg/tokenizer.json"
 cp -a "$R/program" "$S/pkg/program"
 ln -sfn "$WEIGHTS" "$S/pkg/parameter"
 install -m 0755 "$OUT/loom-serve" "$OUT/loom-router" "$S/bin/"
+install -m 0755 "$H/watchdog.sh" "$S/watchdog.sh"
 cp "$H/devices.json" "$H/router.json" "$S/"
 for shard in 0 1; do
   sed "s#%h#$HOME#g" "$H/deploy-s$shard.json" > "$S/deploy-s$shard.json"
 done
 
 mkdir -p "$UNITS"
-cp "$H/qwen4-serve.service" "$H/qwen4-router.service" "$UNITS/"
+cp "$H/qwen4-serve.service" "$H/qwen4-router.service" "$H/qwen4-watchdog.service" "$UNITS/"
 XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)} systemctl --user daemon-reload
-echo "installed; start with: systemctl --user start qwen4-serve qwen4-router"
+echo "installed; start with: systemctl --user enable --now qwen4-serve qwen4-router qwen4-watchdog"
