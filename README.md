@@ -14,6 +14,16 @@ Decode in tokens/s summed over all streams, prefill in prompt tokens/s.
 | no drafting | 1 | 156.1 | 252.4 | 395.0 | 560.2 | 693.1 | 763.1 | 6,323 |
 | no drafting | 2 | 191.5 | 322.4 | 496.5 | 762.7 | 948.6 | 1,065.5 | 8,378 |
 
+| Radeon AI PRO R9700 (gfx1201) | cards | 1 stream | 2 streams | 4 streams | 8 streams | 16 streams | 32 streams | prefill |
+|---|---|---|---|---|---|---|---|---|
+| MTP drafting | 2 | 283.0 | 267.4 | 388.9 | 581.1 | 824.5 | 1,252.8 | 8,031 |
+
+R9700: one replica of `deploy/gfx1201` (amdgpu://0,1, 32 rows, 262,144-token
+context, 18 GiB model pool and 12 GiB K/V pool per card), measured 2026-12-09
+with `harness/bench.py` (best of two runs per level; prefill is the median of
+three 1,667-token prompts). `harness/golden.py` passes on both replicas, and the
+two replicas' serial answers are identical.
+
 Q4_K_M, 32 rows, 8k context, `loom-serve` built by `scripts/build_hrx.sh`,
 measured 2026-12-08 with `harness/bench.py`, before the per-card K/V and the
 262,144-token context below (those change no arithmetic at short context).
@@ -50,6 +60,11 @@ program needs and builds both tools. It needs git, `bazelisk` and `lld`.
 Set `HRX_REPO` to build from another clone, or `BAZEL` to point at bazelisk.
 
 ## Running the service
+
+On a four-card R9700 host, `deploy/gfx1201/install.sh WEIGHTS_DIR ~/hrx-system/out`
+then `systemctl --user enable --now qwen4-serve@a qwen4-serve@b qwen4-router qwen4-watchdog`
+serves two replicas (cards 0,1 and 2,3) behind `loom-router` on port 8000.
+On the W7900 host:
 
     deploy/gfx1100/install.sh WEIGHTS_DIR ~/hrx-system/out
     systemctl --user enable --now qwen4-serve qwen4-router qwen4-watchdog
