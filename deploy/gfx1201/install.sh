@@ -12,7 +12,7 @@ OUT=${2:-$HOME/hrx-system/out}
 S=$HOME/qwen4/service
 UNITS=$HOME/.config/systemd/user
 
-mkdir -p "$S/bin"
+mkdir -p "$S/bin" "$S/spill"
 rm -rf "$S/pkg"; mkdir -p "$S/pkg"
 cp "$R"/package/*.json "$R"/package/*.loom "$S/pkg/"
 TOKENIZER=${TOKENIZER:-$WEIGHTS/tokenizer.json}
@@ -25,7 +25,7 @@ install -m 0755 "$H/watchdog.sh" "$S/watchdog.sh"
 cp "$H/router.json" "$S/"
 
 while read -r r g0 g1 port; do
-  mkdir -p "$S/$r/spill"
+  mkdir -p "$S/$r"
   sed "s#@G0@#$g0#; s#@G1@#$g1#" "$H/devices.json" > "$S/$r/devices.json"
   for shard in 0 1; do
     sed "s#%h#$HOME#g; s#@R@#$r#g" "$H/deploy-s$shard.json" > "$S/$r/deploy-s$shard.json"

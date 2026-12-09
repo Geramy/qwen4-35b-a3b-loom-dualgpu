@@ -16,8 +16,9 @@
     "checkpoint_capacity": 4,
     "session_cache_capacity": 4,
     "prefix_cache_capacity": 8,
-    "spill_directory": "%h/qwen4/service/@R@/spill",
-    "spill_ram_percent": 15,
+    "spill_directory": "%h/qwen4/service/spill",
+    "spill_ram_percent": 20,
+    "spill_disk_percent": 15,
     "spill_file_prefix": "qwen4-@R@"
   },
   "shards": 2,
