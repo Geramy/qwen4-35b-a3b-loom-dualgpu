@@ -20,6 +20,7 @@ NAME = r"%[A-Za-z_][A-Za-z0-9_]*"
 DEF_LHS = re.compile(r"^\s*(" + NAME + r"(?:\s*,\s*" + NAME + r")*)\s*=")
 LOOP = re.compile(r"\bscf\.(?:for|while)\b")
 BOUND = re.compile(r"(" + NAME + r")\s*=")
+CARRIED_MORE = re.compile(r",\s*" + NAME + r"\s*=")
 DO_ARGS = re.compile(r"\bdo\s*\(([^)]*)\)")
 CFG_BLOCK = re.compile(r"^\s*\^[A-Za-z0-9_]+\s*\(([^)]*)\)\s*:")
 TYPED_ARG = re.compile(r"(" + NAME + r")\s*:")
@@ -47,6 +48,9 @@ def line_defs(line):
     m = DEF_LHS.search(line)
     if m:
         out += ANY_NAME.findall(m.group(1))
+        # A loop header's continuation line carries several "%name = %initial : type".
+        if CARRIED_MORE.search(line[m.end():]):
+            out += BOUND.findall(line)
     # An scf.for/scf.while header binds its induction variable and every
     # loop-carried value, each written "%name = %initial : type".
     if LOOP.search(line):

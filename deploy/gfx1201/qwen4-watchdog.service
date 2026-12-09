@@ -1,0 +1,11 @@
+[Unit]
+Description=Turn Qwen4 K/V parking off if a loom-serve replica's host memory runs away
+After=qwen4-serve@a.service qwen4-serve@b.service
+
+[Service]
+ExecStart=/bin/bash %h/qwen4/service/watchdog.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

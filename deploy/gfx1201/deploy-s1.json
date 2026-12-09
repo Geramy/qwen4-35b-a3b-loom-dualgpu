@@ -1,0 +1,25 @@
+{
+  "name": "qwen4-35b-a3b-shard1",
+  "device": "gpu1",
+  "pool": "store.1",
+  "ring_pool": "ring.1",
+  "state_pool": "state.1",
+  "model": {
+    "path": "%h/qwen4/service/pkg/model.json",
+    "preset": "chat-r9700"
+  },
+  "definition": {
+    "kind": "text",
+    "context_capacity": 262144,
+    "rows": 32,
+    "pending_requests": 128,
+    "checkpoint_capacity": 4,
+    "session_cache_capacity": 4,
+    "prefix_cache_capacity": 8,
+    "spill_directory": "%h/qwen4/service/@R@/spill",
+    "spill_ram_percent": 15,
+    "spill_file_prefix": "qwen4-@R@"
+  },
+  "shards": 2,
+  "shard": 1
+}
