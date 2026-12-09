@@ -570,6 +570,29 @@ func.def inline @g_q6_k_icodes(%w: buffer, %origin: offset, %group: index) -> (v
 // d = amax / 127 (stored F16-rounded), q = round(x / d). Layout: rows x groups x 32 int8 codes, then at byte
 // rows * width: rows x groups x (d, sum of q) F32. One lane per group, launched beside g_row_scale_f16.
 
+// Splits for `visible` keys: about 32 each up to 64 splits; past 32,768 keys, about 512 each up to 128.
+func.def inline @g_split_count(%visible: index) -> (index) {
+  %c1 = index.constant 1 : index
+  %c127 = index.constant 31 : index
+  %c128 = index.constant 32 : index
+  %cmax = index.constant 64 : index
+  %padded = index.add %visible, %c127 : index
+  %target = index.div %padded, %c128 : index
+  %capped = index.min %target, %cmax : index
+  %short_count = index.max %capped, %c1 : index
+  %long_from = index.constant 32768 : index
+  %long = index.cmp ugt, %visible, %long_from : index
+  %long_less = index.constant 511 : index
+  %long_keys = index.constant 512 : index
+  %long_max = index.constant 128 : index
+  %long_padded = index.add %visible, %long_less : index
+  %long_target = index.div %long_padded, %long_keys : index
+  %long_count = index.min %long_target, %long_max : index
+  %count_value = scf.select %long, %long_count, %short_count : index
+  %count = index.assume %count_value [range(%count_value, 1, 128)] : index
+  func.return %count : index
+}
+
 func.def inline @g_span_uniform(%info: buffer, %tokens: index, %token: index) -> (i1) {
   %u_zero_o = index.constant 0 : offset
   %u_zero = scalar.constant 0 : i32
@@ -650,7 +673,16 @@ func.def inline @g_span_uniform(%info: buffer, %tokens: index, %token: index) ->
   %u_all3 = scalar.andi %u_all2, %u_ok3 : i1
   %u_from = scalar.constant 4095 : i32
   %u_far = scalar.cmpi sge, %u_pos0, %u_from : i32
-  %u_res = scalar.andi %u_all3, %u_far : i1
+  %u_near = scalar.andi %u_all3, %u_far : i1
+  %u_pos0_b = scalar.assume %u_pos0 [range(%u_pos0, 0, 262143)] : i32
+  %u_first = index.cast %u_pos0_b : i32 to index
+  %u_c4 = index.constant 4 : index
+  %u_vis_first = index.add %u_first, %u_c1 : index
+  %u_vis_last = index.add %u_first, %u_c4 : index
+  %u_s_first = func.call @g_split_count(%u_vis_first) : (index) -> (index)
+  %u_s_last = func.call @g_split_count(%u_vis_last) : (index) -> (index)
+  %u_same = index.cmp eq, %u_s_first, %u_s_last : index
+  %u_res = scalar.andi %u_near, %u_same : i1
   func.return %u_res : i1
 }
 
@@ -1056,19 +1088,6 @@ func.def inline @g_q4_0_values(%w: buffer, %origin: offset, %group: index) -> (v
   func.return %values : vector<32xf32>
 }
 
-
-func.def inline @g_split_count(%visible: index) -> (index) {
-  %c1 = index.constant 1 : index
-  %c127 = index.constant 31 : index
-  %c128 = index.constant 32 : index
-  %cmax = index.constant 64 : index
-  %padded = index.add %visible, %c127 : index
-  %target = index.div %padded, %c128 : index
-  %capped = index.min %target, %cmax : index
-  %count_value = index.max %capped, %c1 : index
-  %count = index.assume %count_value [range(%count_value, 1, 64)] : index
-  func.return %count : index
-}
 
 func.def inline @g16_split_count(%visible: index) -> (index) {
   %c1 = index.constant 1 : index
@@ -60012,11 +60031,11 @@ kernel.def export("g_qk_rope_store_tp") @g_qk_rope_store_tp(%tokens: index) {
 }
 
 
-// Splits for `visible` keys: about 32 keys each, at most 64.
+// Splits for `visible` keys as @g_split_count chooses them.
 kernel.def export("g_attention_split") @g_attention_split(%tokens: index) {
   %c1 = index.constant 1 : index
   %ckvh = index.constant 2 : index
-  %cS = index.constant 64 : index
+  %cS = index.constant 128 : index
   %clanes = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %ckvh, %cS) workgroup_size(%clanes, %c1, %c1) : index
 } launch(%tokens_arg: index, %layer_arg: index, %sliding: i32, %context_arg: index, %pool_arg: index, %q: buffer, %info: buffer, %origins: buffer, %arena: buffer, %part_acc: buffer, %part_ml: buffer) {
@@ -60029,7 +60048,7 @@ kernel.def export("g_attention_split") @g_attention_split(%tokens: index) {
   %kv_id = kernel.workgroup.id<y> : index
   %kv_head = index.assume %kv_id [range(%kv_id, 0, 1)] : index
   %split_id = kernel.workgroup.id<z> : index
-  %split = index.assume %split_id [range(%split_id, 0, 63)] : index
+  %split = index.assume %split_id [range(%split_id, 0, 127)] : index
   %wave_id = kernel.subgroup.id : index
   %wave = index.assume %wave_id [range(%wave_id, 0, 7)] : index
   %lane_id = kernel.subgroup.lane.id : index
@@ -60628,13 +60647,13 @@ kernel.def export("g_attention_split") @g_attention_split(%tokens: index) {
       scf.yield %mx15, %la15, %aa15 : f32, f32, vector<8xf32>
     }
 
-    %acc_view = buffer.view %part_acc[%zero] : buffer -> view<[%tokens]x16x64x32x8xf32>
-    vector.store %acc_final, %acc_view[%token, %bounded_head, %split, %lane, %c0] : vector<8xf32>, view<[%tokens]x16x64x32x8xf32>
+    %acc_view = buffer.view %part_acc[%zero] : buffer -> view<[%tokens]x16x128x32x8xf32>
+    vector.store %acc_final, %acc_view[%token, %bounded_head, %split, %lane, %c0] : vector<8xf32>, view<[%tokens]x16x128x32x8xf32>
     %first = index.cmp eq, %lane, %c0 : index
     scf.if %first {
-      %ml_view = buffer.view %part_ml[%zero] : buffer -> view<[%tokens]x16x64x2xf32>
-      view.store %m_final, %ml_view[%token, %bounded_head, %split, 0] : f32, view<[%tokens]x16x64x2xf32>
-      view.store %l_final, %ml_view[%token, %bounded_head, %split, 1] : f32, view<[%tokens]x16x64x2xf32>
+      %ml_view = buffer.view %part_ml[%zero] : buffer -> view<[%tokens]x16x128x2xf32>
+      view.store %m_final, %ml_view[%token, %bounded_head, %split, 0] : f32, view<[%tokens]x16x128x2xf32>
+      view.store %l_final, %ml_view[%token, %bounded_head, %split, 1] : f32, view<[%tokens]x16x128x2xf32>
     }
     }
   }
@@ -60644,7 +60663,7 @@ kernel.def export("g_attention_split") @g_attention_split(%tokens: index) {
 kernel.def export("g_attention_split_tp") @g_attention_split_tp(%tokens: index) {
   %c1 = index.constant 1 : index
   %ckvh = index.constant 1 : index
-  %cS = index.constant 64 : index
+  %cS = index.constant 128 : index
   %clanes = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %ckvh, %cS) workgroup_size(%clanes, %c1, %c1) : index
 } launch(%tokens_arg: index, %layer_arg: index, %sliding: i32, %context_arg: index, %pool_arg: index, %q: buffer, %info: buffer, %origins: buffer, %arena: buffer, %part_acc: buffer, %part_ml: buffer) {
@@ -60658,7 +60677,7 @@ kernel.def export("g_attention_split_tp") @g_attention_split_tp(%tokens: index) 
   %kv_shard = config.get @loom.shard : index
   %kv_head = index.assume %kv_shard [range(%kv_shard, 0, 1)] : index
   %split_id = kernel.workgroup.id<z> : index
-  %split = index.assume %split_id [range(%split_id, 0, 63)] : index
+  %split = index.assume %split_id [range(%split_id, 0, 127)] : index
   %wave_id = kernel.subgroup.id : index
   %wave = index.assume %wave_id [range(%wave_id, 0, 7)] : index
   %lane_id = kernel.subgroup.lane.id : index
@@ -61257,13 +61276,13 @@ kernel.def export("g_attention_split_tp") @g_attention_split_tp(%tokens: index) 
       scf.yield %mx15, %la15, %aa15 : f32, f32, vector<8xf32>
     }
 
-    %acc_view = buffer.view %part_acc[%zero] : buffer -> view<[%tokens]x16x64x32x8xf32>
-    vector.store %acc_final, %acc_view[%token, %bounded_head, %split, %lane, %c0] : vector<8xf32>, view<[%tokens]x16x64x32x8xf32>
+    %acc_view = buffer.view %part_acc[%zero] : buffer -> view<[%tokens]x16x128x32x8xf32>
+    vector.store %acc_final, %acc_view[%token, %bounded_head, %split, %lane, %c0] : vector<8xf32>, view<[%tokens]x16x128x32x8xf32>
     %first = index.cmp eq, %lane, %c0 : index
     scf.if %first {
-      %ml_view = buffer.view %part_ml[%zero] : buffer -> view<[%tokens]x16x64x2xf32>
-      view.store %m_final, %ml_view[%token, %bounded_head, %split, 0] : f32, view<[%tokens]x16x64x2xf32>
-      view.store %l_final, %ml_view[%token, %bounded_head, %split, 1] : f32, view<[%tokens]x16x64x2xf32>
+      %ml_view = buffer.view %part_ml[%zero] : buffer -> view<[%tokens]x16x128x2xf32>
+      view.store %m_final, %ml_view[%token, %bounded_head, %split, 0] : f32, view<[%tokens]x16x128x2xf32>
+      view.store %l_final, %ml_view[%token, %bounded_head, %split, 1] : f32, view<[%tokens]x16x128x2xf32>
     }
     }
   }
@@ -61287,7 +61306,6 @@ kernel.def export("g_attention_combine") @g_attention_combine(%tokens: index) {
   %zero = index.constant 0 : offset
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
-  %cSc = index.constant 64 : index
   %c0_i32 = scalar.constant 0 : i32
   %zero_f = scalar.constant 0.0 : f32
   %neg_big = scalar.constant -3.0e38 : f32
@@ -61313,23 +61331,23 @@ kernel.def export("g_attention_combine") @g_attention_combine(%tokens: index) {
     %visible_value = index.sub %end, %window_low : index
     %visible = index.assume %visible_value [range(%visible_value, 1, 262144)] : index
     %s_eff = func.call @g_split_count(%visible) : (index) -> (index)
-    %ml_view = buffer.view %part_ml[%zero] : buffer -> view<[%tokens]x16x64x2xf32>
-    %acc_view = buffer.view %part_acc[%zero] : buffer -> view<[%tokens]x16x64x32x8xf32>
+    %ml_view = buffer.view %part_ml[%zero] : buffer -> view<[%tokens]x16x128x2xf32>
+    %acc_view = buffer.view %part_acc[%zero] : buffer -> view<[%tokens]x16x128x32x8xf32>
     %maximum = scf.for %s = [%c0 to %s_eff step %c1](%mx = %neg_big : f32) -> (f32) {
-      %bs = index.assume %s [range(%s, 0, 63)] : index
-      %ms = view.load %ml_view[%token, %head, %bs, 0] : view<[%tokens]x16x64x2xf32> -> f32
+      %bs = index.assume %s [range(%s, 0, 127)] : index
+      %ms = view.load %ml_view[%token, %head, %bs, 0] : view<[%tokens]x16x128x2xf32> -> f32
       %next = scalar.maxnumf %mx, %ms : f32
       scf.yield %next : f32
     }
     %den, %total = scf.for %s = [%c0 to %s_eff step %c1](%d = %zero_f : f32, %acc = %zero4 : vector<8xf32>) -> (f32, vector<8xf32>) {
-      %bs = index.assume %s [range(%s, 0, 63)] : index
-      %ms = view.load %ml_view[%token, %head, %bs, 0] : view<[%tokens]x16x64x2xf32> -> f32
-      %ls = view.load %ml_view[%token, %head, %bs, 1] : view<[%tokens]x16x64x2xf32> -> f32
+      %bs = index.assume %s [range(%s, 0, 127)] : index
+      %ms = view.load %ml_view[%token, %head, %bs, 0] : view<[%tokens]x16x128x2xf32> -> f32
+      %ls = view.load %ml_view[%token, %head, %bs, 1] : view<[%tokens]x16x128x2xf32> -> f32
       %shift = scalar.subf %ms, %maximum : f32
       %w = scalar.expf<afn> %shift : f32
       %wl = scalar.mulf %w, %ls : f32
       %d_next = scalar.addf %d, %wl : f32
-      %part = vector.load %acc_view[%token, %head, %bs, %lane, %c0] : view<[%tokens]x16x64x32x8xf32> -> vector<8xf32>
+      %part = vector.load %acc_view[%token, %head, %bs, %lane, %c0] : view<[%tokens]x16x128x32x8xf32> -> vector<8xf32>
       %w_v = vector.splat %w : vector<8xf32>
       %acc_next = vector.fmaf %w_v, %part, %acc : vector<8xf32>
       scf.yield %d_next, %acc_next : f32, vector<8xf32>
@@ -67182,7 +67200,7 @@ kernel.def export("g_prep_q6_k_q4_0") @g_prep_q6_k_q4_0(%blocks: index) {
 kernel.def target(@rdna3) export("g_attention_span11") @g_attention_span11(%tokens: index) {
   %c1 = index.constant 1 : index
   %ckvh = index.constant 2 : index
-  %cS = index.constant 64 : index
+  %cS = index.constant 128 : index
   %cT = index.constant 4 : index
   %cTl = index.constant 3 : index
   %tpad = index.add %tokens, %cTl : index
@@ -67198,7 +67216,7 @@ kernel.def target(@rdna3) export("g_attention_span11") @g_attention_span11(%toke
   %kv_id = kernel.workgroup.id<y> : index
   %kv_head = index.assume %kv_id [range(%kv_id, 0, 1)] : index
   %slot_id = kernel.workgroup.id<z> : index
-  %slot = index.assume %slot_id [range(%slot_id, 0, 63)] : index
+  %slot = index.assume %slot_id [range(%slot_id, 0, 127)] : index
   %thread_id = kernel.workitem.id<x> : index
   %thread = index.assume %thread_id [range(%thread_id, 0, 63)] : index
   %wave_id = kernel.subgroup.id : index
@@ -67247,7 +67265,15 @@ kernel.def target(@rdna3) export("g_attention_span11") @g_attention_span11(%toke
   %cbase = index.mul %group_id, %cT : index
   %token0 = index.assume %cbase [lt(%cbase, %tokens)] : index
   %span = func.call @g_span_uniform(%info, %tokens, %token0) : (buffer, index, index) -> (i1)
-  scf.if %span {
+  %pre_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>
+  %pre_pos32 = view.load %pre_view[%token0, 1] : view<[%tokens]x4xi32> -> i32
+  %pre_pos_b = scalar.assume %pre_pos32 [range(%pre_pos32, 0, 262143)] : i32
+  %pre_pos = index.cast %pre_pos_b : i32 to index
+  %pre_vis = index.add %pre_pos, %cT : index
+  %s_span = func.call @g_split_count(%pre_vis) : (index) -> (index)
+  %slot_live = index.cmp ult, %slot, %s_span : index
+  %span_live = scalar.andi %span, %slot_live : i1
+  scf.if %span_live {
   %info_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>
   %row32 = view.load %info_view[%token0, 0] : view<[%tokens]x4xi32> -> i32
   %pos0_32 = view.load %info_view[%token0, 1] : view<[%tokens]x4xi32> -> i32
@@ -67264,10 +67290,9 @@ kernel.def target(@rdna3) export("g_attention_span11") @g_attention_span11(%toke
   %plane_stride = index.scale %pool, %pb : index, offset -> offset
   %kvh_bytes = index.constant 512 : offset
   %kvh_off = index.scale %kv_head, %kvh_bytes : index, offset -> offset
-  %cSm1 = index.constant 63 : index
+  %cSm1 = index.sub %s_span, %c1 : index
   %per_pad = index.add %vis, %cSm1 : index
-  %cSc = index.constant 64 : index
-  %per = index.div %per_pad, %cSc : index
+  %per = index.div %per_pad, %s_span : index
   %start_raw = index.mul %slot, %per : index
   %start = index.min %start_raw, %vis : index
   %stop_raw = index.add %start_raw, %per : index
@@ -67709,8 +67734,8 @@ kernel.def target(@rdna3) export("g_attention_span11") @g_attention_span11(%toke
     scf.yield %m_new0, %l_new0, %m_new1, %l_new1, %on0_0, %on0_1, %on0_2, %on0_3, %on0_4, %on0_5, %on0_6, %on0_7, %on1_0, %on1_1, %on1_2, %on1_3, %on1_4, %on1_5, %on1_6, %on1_7 : f32, f32, f32, f32, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
   }
   // partials of the real columns: token token0 + c / G, head kv * G + c % G, slot, dims (this wave's half)
-  %acc_view = buffer.view %part_acc[%zero] : buffer -> view<[%tokens]x16x64x256xf32>
-  %ml_view = buffer.view %part_ml[%zero] : buffer -> view<[%tokens]x16x64x2xf32>
+  %acc_view = buffer.view %part_acc[%zero] : buffer -> view<[%tokens]x16x128x256xf32>
+  %ml_view = buffer.view %part_ml[%zero] : buffer -> view<[%tokens]x16x128x2xf32>
   scf.if %creal0 {
     %ot0_a = index.add %token0, %ctok0 : index
     %ot0 = index.assume %ot0_a [lt(%ot0_a, %tokens)] : index
@@ -67722,391 +67747,391 @@ kernel.def target(@rdna3) export("g_attention_span11") @g_attention_span11(%toke
     %dr0_0_0_a = index.add %my_dim0, %dr0_0_0_c : index
     %dr0_0_0_b = index.add %dr0_0_0_a, %lane_half : index
     %dr0_0_0 = index.assume %dr0_0_0_b [range(%dr0_0_0_b, 0, 255)] : index
-    view.store %x0_0_0, %acc_view[%ot0, %oh0, %slot, %dr0_0_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_0, %acc_view[%ot0, %oh0, %slot, %dr0_0_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_0_1 = vector.extract %of0_0[%e0_1] : vector<8xf32> -> f32
     %dr0_0_1_c = index.constant 2 : index
     %dr0_0_1_a = index.add %my_dim0, %dr0_0_1_c : index
     %dr0_0_1_b = index.add %dr0_0_1_a, %lane_half : index
     %dr0_0_1 = index.assume %dr0_0_1_b [range(%dr0_0_1_b, 0, 255)] : index
-    view.store %x0_0_1, %acc_view[%ot0, %oh0, %slot, %dr0_0_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_1, %acc_view[%ot0, %oh0, %slot, %dr0_0_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_0_2 = vector.extract %of0_0[%e0_2] : vector<8xf32> -> f32
     %dr0_0_2_c = index.constant 4 : index
     %dr0_0_2_a = index.add %my_dim0, %dr0_0_2_c : index
     %dr0_0_2_b = index.add %dr0_0_2_a, %lane_half : index
     %dr0_0_2 = index.assume %dr0_0_2_b [range(%dr0_0_2_b, 0, 255)] : index
-    view.store %x0_0_2, %acc_view[%ot0, %oh0, %slot, %dr0_0_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_2, %acc_view[%ot0, %oh0, %slot, %dr0_0_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_0_3 = vector.extract %of0_0[%e0_3] : vector<8xf32> -> f32
     %dr0_0_3_c = index.constant 6 : index
     %dr0_0_3_a = index.add %my_dim0, %dr0_0_3_c : index
     %dr0_0_3_b = index.add %dr0_0_3_a, %lane_half : index
     %dr0_0_3 = index.assume %dr0_0_3_b [range(%dr0_0_3_b, 0, 255)] : index
-    view.store %x0_0_3, %acc_view[%ot0, %oh0, %slot, %dr0_0_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_3, %acc_view[%ot0, %oh0, %slot, %dr0_0_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_0_4 = vector.extract %of0_0[%e0_4] : vector<8xf32> -> f32
     %dr0_0_4_c = index.constant 8 : index
     %dr0_0_4_a = index.add %my_dim0, %dr0_0_4_c : index
     %dr0_0_4_b = index.add %dr0_0_4_a, %lane_half : index
     %dr0_0_4 = index.assume %dr0_0_4_b [range(%dr0_0_4_b, 0, 255)] : index
-    view.store %x0_0_4, %acc_view[%ot0, %oh0, %slot, %dr0_0_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_4, %acc_view[%ot0, %oh0, %slot, %dr0_0_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_0_5 = vector.extract %of0_0[%e0_5] : vector<8xf32> -> f32
     %dr0_0_5_c = index.constant 10 : index
     %dr0_0_5_a = index.add %my_dim0, %dr0_0_5_c : index
     %dr0_0_5_b = index.add %dr0_0_5_a, %lane_half : index
     %dr0_0_5 = index.assume %dr0_0_5_b [range(%dr0_0_5_b, 0, 255)] : index
-    view.store %x0_0_5, %acc_view[%ot0, %oh0, %slot, %dr0_0_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_5, %acc_view[%ot0, %oh0, %slot, %dr0_0_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_0_6 = vector.extract %of0_0[%e0_6] : vector<8xf32> -> f32
     %dr0_0_6_c = index.constant 12 : index
     %dr0_0_6_a = index.add %my_dim0, %dr0_0_6_c : index
     %dr0_0_6_b = index.add %dr0_0_6_a, %lane_half : index
     %dr0_0_6 = index.assume %dr0_0_6_b [range(%dr0_0_6_b, 0, 255)] : index
-    view.store %x0_0_6, %acc_view[%ot0, %oh0, %slot, %dr0_0_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_6, %acc_view[%ot0, %oh0, %slot, %dr0_0_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_0_7 = vector.extract %of0_0[%e0_7] : vector<8xf32> -> f32
     %dr0_0_7_c = index.constant 14 : index
     %dr0_0_7_a = index.add %my_dim0, %dr0_0_7_c : index
     %dr0_0_7_b = index.add %dr0_0_7_a, %lane_half : index
     %dr0_0_7 = index.assume %dr0_0_7_b [range(%dr0_0_7_b, 0, 255)] : index
-    view.store %x0_0_7, %acc_view[%ot0, %oh0, %slot, %dr0_0_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_7, %acc_view[%ot0, %oh0, %slot, %dr0_0_7] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_0 = vector.extract %of0_1[%e0_0] : vector<8xf32> -> f32
     %dr0_1_0_c = index.constant 16 : index
     %dr0_1_0_a = index.add %my_dim0, %dr0_1_0_c : index
     %dr0_1_0_b = index.add %dr0_1_0_a, %lane_half : index
     %dr0_1_0 = index.assume %dr0_1_0_b [range(%dr0_1_0_b, 0, 255)] : index
-    view.store %x0_1_0, %acc_view[%ot0, %oh0, %slot, %dr0_1_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_0, %acc_view[%ot0, %oh0, %slot, %dr0_1_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_1 = vector.extract %of0_1[%e0_1] : vector<8xf32> -> f32
     %dr0_1_1_c = index.constant 18 : index
     %dr0_1_1_a = index.add %my_dim0, %dr0_1_1_c : index
     %dr0_1_1_b = index.add %dr0_1_1_a, %lane_half : index
     %dr0_1_1 = index.assume %dr0_1_1_b [range(%dr0_1_1_b, 0, 255)] : index
-    view.store %x0_1_1, %acc_view[%ot0, %oh0, %slot, %dr0_1_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_1, %acc_view[%ot0, %oh0, %slot, %dr0_1_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_2 = vector.extract %of0_1[%e0_2] : vector<8xf32> -> f32
     %dr0_1_2_c = index.constant 20 : index
     %dr0_1_2_a = index.add %my_dim0, %dr0_1_2_c : index
     %dr0_1_2_b = index.add %dr0_1_2_a, %lane_half : index
     %dr0_1_2 = index.assume %dr0_1_2_b [range(%dr0_1_2_b, 0, 255)] : index
-    view.store %x0_1_2, %acc_view[%ot0, %oh0, %slot, %dr0_1_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_2, %acc_view[%ot0, %oh0, %slot, %dr0_1_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_3 = vector.extract %of0_1[%e0_3] : vector<8xf32> -> f32
     %dr0_1_3_c = index.constant 22 : index
     %dr0_1_3_a = index.add %my_dim0, %dr0_1_3_c : index
     %dr0_1_3_b = index.add %dr0_1_3_a, %lane_half : index
     %dr0_1_3 = index.assume %dr0_1_3_b [range(%dr0_1_3_b, 0, 255)] : index
-    view.store %x0_1_3, %acc_view[%ot0, %oh0, %slot, %dr0_1_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_3, %acc_view[%ot0, %oh0, %slot, %dr0_1_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_4 = vector.extract %of0_1[%e0_4] : vector<8xf32> -> f32
     %dr0_1_4_c = index.constant 24 : index
     %dr0_1_4_a = index.add %my_dim0, %dr0_1_4_c : index
     %dr0_1_4_b = index.add %dr0_1_4_a, %lane_half : index
     %dr0_1_4 = index.assume %dr0_1_4_b [range(%dr0_1_4_b, 0, 255)] : index
-    view.store %x0_1_4, %acc_view[%ot0, %oh0, %slot, %dr0_1_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_4, %acc_view[%ot0, %oh0, %slot, %dr0_1_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_5 = vector.extract %of0_1[%e0_5] : vector<8xf32> -> f32
     %dr0_1_5_c = index.constant 26 : index
     %dr0_1_5_a = index.add %my_dim0, %dr0_1_5_c : index
     %dr0_1_5_b = index.add %dr0_1_5_a, %lane_half : index
     %dr0_1_5 = index.assume %dr0_1_5_b [range(%dr0_1_5_b, 0, 255)] : index
-    view.store %x0_1_5, %acc_view[%ot0, %oh0, %slot, %dr0_1_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_5, %acc_view[%ot0, %oh0, %slot, %dr0_1_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_6 = vector.extract %of0_1[%e0_6] : vector<8xf32> -> f32
     %dr0_1_6_c = index.constant 28 : index
     %dr0_1_6_a = index.add %my_dim0, %dr0_1_6_c : index
     %dr0_1_6_b = index.add %dr0_1_6_a, %lane_half : index
     %dr0_1_6 = index.assume %dr0_1_6_b [range(%dr0_1_6_b, 0, 255)] : index
-    view.store %x0_1_6, %acc_view[%ot0, %oh0, %slot, %dr0_1_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_6, %acc_view[%ot0, %oh0, %slot, %dr0_1_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_7 = vector.extract %of0_1[%e0_7] : vector<8xf32> -> f32
     %dr0_1_7_c = index.constant 30 : index
     %dr0_1_7_a = index.add %my_dim0, %dr0_1_7_c : index
     %dr0_1_7_b = index.add %dr0_1_7_a, %lane_half : index
     %dr0_1_7 = index.assume %dr0_1_7_b [range(%dr0_1_7_b, 0, 255)] : index
-    view.store %x0_1_7, %acc_view[%ot0, %oh0, %slot, %dr0_1_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_7, %acc_view[%ot0, %oh0, %slot, %dr0_1_7] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_0 = vector.extract %of0_2[%e0_0] : vector<8xf32> -> f32
     %dr0_2_0_c = index.constant 32 : index
     %dr0_2_0_a = index.add %my_dim0, %dr0_2_0_c : index
     %dr0_2_0_b = index.add %dr0_2_0_a, %lane_half : index
     %dr0_2_0 = index.assume %dr0_2_0_b [range(%dr0_2_0_b, 0, 255)] : index
-    view.store %x0_2_0, %acc_view[%ot0, %oh0, %slot, %dr0_2_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_0, %acc_view[%ot0, %oh0, %slot, %dr0_2_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_1 = vector.extract %of0_2[%e0_1] : vector<8xf32> -> f32
     %dr0_2_1_c = index.constant 34 : index
     %dr0_2_1_a = index.add %my_dim0, %dr0_2_1_c : index
     %dr0_2_1_b = index.add %dr0_2_1_a, %lane_half : index
     %dr0_2_1 = index.assume %dr0_2_1_b [range(%dr0_2_1_b, 0, 255)] : index
-    view.store %x0_2_1, %acc_view[%ot0, %oh0, %slot, %dr0_2_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_1, %acc_view[%ot0, %oh0, %slot, %dr0_2_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_2 = vector.extract %of0_2[%e0_2] : vector<8xf32> -> f32
     %dr0_2_2_c = index.constant 36 : index
     %dr0_2_2_a = index.add %my_dim0, %dr0_2_2_c : index
     %dr0_2_2_b = index.add %dr0_2_2_a, %lane_half : index
     %dr0_2_2 = index.assume %dr0_2_2_b [range(%dr0_2_2_b, 0, 255)] : index
-    view.store %x0_2_2, %acc_view[%ot0, %oh0, %slot, %dr0_2_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_2, %acc_view[%ot0, %oh0, %slot, %dr0_2_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_3 = vector.extract %of0_2[%e0_3] : vector<8xf32> -> f32
     %dr0_2_3_c = index.constant 38 : index
     %dr0_2_3_a = index.add %my_dim0, %dr0_2_3_c : index
     %dr0_2_3_b = index.add %dr0_2_3_a, %lane_half : index
     %dr0_2_3 = index.assume %dr0_2_3_b [range(%dr0_2_3_b, 0, 255)] : index
-    view.store %x0_2_3, %acc_view[%ot0, %oh0, %slot, %dr0_2_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_3, %acc_view[%ot0, %oh0, %slot, %dr0_2_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_4 = vector.extract %of0_2[%e0_4] : vector<8xf32> -> f32
     %dr0_2_4_c = index.constant 40 : index
     %dr0_2_4_a = index.add %my_dim0, %dr0_2_4_c : index
     %dr0_2_4_b = index.add %dr0_2_4_a, %lane_half : index
     %dr0_2_4 = index.assume %dr0_2_4_b [range(%dr0_2_4_b, 0, 255)] : index
-    view.store %x0_2_4, %acc_view[%ot0, %oh0, %slot, %dr0_2_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_4, %acc_view[%ot0, %oh0, %slot, %dr0_2_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_5 = vector.extract %of0_2[%e0_5] : vector<8xf32> -> f32
     %dr0_2_5_c = index.constant 42 : index
     %dr0_2_5_a = index.add %my_dim0, %dr0_2_5_c : index
     %dr0_2_5_b = index.add %dr0_2_5_a, %lane_half : index
     %dr0_2_5 = index.assume %dr0_2_5_b [range(%dr0_2_5_b, 0, 255)] : index
-    view.store %x0_2_5, %acc_view[%ot0, %oh0, %slot, %dr0_2_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_5, %acc_view[%ot0, %oh0, %slot, %dr0_2_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_6 = vector.extract %of0_2[%e0_6] : vector<8xf32> -> f32
     %dr0_2_6_c = index.constant 44 : index
     %dr0_2_6_a = index.add %my_dim0, %dr0_2_6_c : index
     %dr0_2_6_b = index.add %dr0_2_6_a, %lane_half : index
     %dr0_2_6 = index.assume %dr0_2_6_b [range(%dr0_2_6_b, 0, 255)] : index
-    view.store %x0_2_6, %acc_view[%ot0, %oh0, %slot, %dr0_2_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_6, %acc_view[%ot0, %oh0, %slot, %dr0_2_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_7 = vector.extract %of0_2[%e0_7] : vector<8xf32> -> f32
     %dr0_2_7_c = index.constant 46 : index
     %dr0_2_7_a = index.add %my_dim0, %dr0_2_7_c : index
     %dr0_2_7_b = index.add %dr0_2_7_a, %lane_half : index
     %dr0_2_7 = index.assume %dr0_2_7_b [range(%dr0_2_7_b, 0, 255)] : index
-    view.store %x0_2_7, %acc_view[%ot0, %oh0, %slot, %dr0_2_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_7, %acc_view[%ot0, %oh0, %slot, %dr0_2_7] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_0 = vector.extract %of0_3[%e0_0] : vector<8xf32> -> f32
     %dr0_3_0_c = index.constant 48 : index
     %dr0_3_0_a = index.add %my_dim0, %dr0_3_0_c : index
     %dr0_3_0_b = index.add %dr0_3_0_a, %lane_half : index
     %dr0_3_0 = index.assume %dr0_3_0_b [range(%dr0_3_0_b, 0, 255)] : index
-    view.store %x0_3_0, %acc_view[%ot0, %oh0, %slot, %dr0_3_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_0, %acc_view[%ot0, %oh0, %slot, %dr0_3_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_1 = vector.extract %of0_3[%e0_1] : vector<8xf32> -> f32
     %dr0_3_1_c = index.constant 50 : index
     %dr0_3_1_a = index.add %my_dim0, %dr0_3_1_c : index
     %dr0_3_1_b = index.add %dr0_3_1_a, %lane_half : index
     %dr0_3_1 = index.assume %dr0_3_1_b [range(%dr0_3_1_b, 0, 255)] : index
-    view.store %x0_3_1, %acc_view[%ot0, %oh0, %slot, %dr0_3_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_1, %acc_view[%ot0, %oh0, %slot, %dr0_3_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_2 = vector.extract %of0_3[%e0_2] : vector<8xf32> -> f32
     %dr0_3_2_c = index.constant 52 : index
     %dr0_3_2_a = index.add %my_dim0, %dr0_3_2_c : index
     %dr0_3_2_b = index.add %dr0_3_2_a, %lane_half : index
     %dr0_3_2 = index.assume %dr0_3_2_b [range(%dr0_3_2_b, 0, 255)] : index
-    view.store %x0_3_2, %acc_view[%ot0, %oh0, %slot, %dr0_3_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_2, %acc_view[%ot0, %oh0, %slot, %dr0_3_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_3 = vector.extract %of0_3[%e0_3] : vector<8xf32> -> f32
     %dr0_3_3_c = index.constant 54 : index
     %dr0_3_3_a = index.add %my_dim0, %dr0_3_3_c : index
     %dr0_3_3_b = index.add %dr0_3_3_a, %lane_half : index
     %dr0_3_3 = index.assume %dr0_3_3_b [range(%dr0_3_3_b, 0, 255)] : index
-    view.store %x0_3_3, %acc_view[%ot0, %oh0, %slot, %dr0_3_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_3, %acc_view[%ot0, %oh0, %slot, %dr0_3_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_4 = vector.extract %of0_3[%e0_4] : vector<8xf32> -> f32
     %dr0_3_4_c = index.constant 56 : index
     %dr0_3_4_a = index.add %my_dim0, %dr0_3_4_c : index
     %dr0_3_4_b = index.add %dr0_3_4_a, %lane_half : index
     %dr0_3_4 = index.assume %dr0_3_4_b [range(%dr0_3_4_b, 0, 255)] : index
-    view.store %x0_3_4, %acc_view[%ot0, %oh0, %slot, %dr0_3_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_4, %acc_view[%ot0, %oh0, %slot, %dr0_3_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_5 = vector.extract %of0_3[%e0_5] : vector<8xf32> -> f32
     %dr0_3_5_c = index.constant 58 : index
     %dr0_3_5_a = index.add %my_dim0, %dr0_3_5_c : index
     %dr0_3_5_b = index.add %dr0_3_5_a, %lane_half : index
     %dr0_3_5 = index.assume %dr0_3_5_b [range(%dr0_3_5_b, 0, 255)] : index
-    view.store %x0_3_5, %acc_view[%ot0, %oh0, %slot, %dr0_3_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_5, %acc_view[%ot0, %oh0, %slot, %dr0_3_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_6 = vector.extract %of0_3[%e0_6] : vector<8xf32> -> f32
     %dr0_3_6_c = index.constant 60 : index
     %dr0_3_6_a = index.add %my_dim0, %dr0_3_6_c : index
     %dr0_3_6_b = index.add %dr0_3_6_a, %lane_half : index
     %dr0_3_6 = index.assume %dr0_3_6_b [range(%dr0_3_6_b, 0, 255)] : index
-    view.store %x0_3_6, %acc_view[%ot0, %oh0, %slot, %dr0_3_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_6, %acc_view[%ot0, %oh0, %slot, %dr0_3_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_7 = vector.extract %of0_3[%e0_7] : vector<8xf32> -> f32
     %dr0_3_7_c = index.constant 62 : index
     %dr0_3_7_a = index.add %my_dim0, %dr0_3_7_c : index
     %dr0_3_7_b = index.add %dr0_3_7_a, %lane_half : index
     %dr0_3_7 = index.assume %dr0_3_7_b [range(%dr0_3_7_b, 0, 255)] : index
-    view.store %x0_3_7, %acc_view[%ot0, %oh0, %slot, %dr0_3_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_7, %acc_view[%ot0, %oh0, %slot, %dr0_3_7] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_0 = vector.extract %of0_4[%e0_0] : vector<8xf32> -> f32
     %dr0_4_0_c = index.constant 64 : index
     %dr0_4_0_a = index.add %my_dim0, %dr0_4_0_c : index
     %dr0_4_0_b = index.add %dr0_4_0_a, %lane_half : index
     %dr0_4_0 = index.assume %dr0_4_0_b [range(%dr0_4_0_b, 0, 255)] : index
-    view.store %x0_4_0, %acc_view[%ot0, %oh0, %slot, %dr0_4_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_0, %acc_view[%ot0, %oh0, %slot, %dr0_4_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_1 = vector.extract %of0_4[%e0_1] : vector<8xf32> -> f32
     %dr0_4_1_c = index.constant 66 : index
     %dr0_4_1_a = index.add %my_dim0, %dr0_4_1_c : index
     %dr0_4_1_b = index.add %dr0_4_1_a, %lane_half : index
     %dr0_4_1 = index.assume %dr0_4_1_b [range(%dr0_4_1_b, 0, 255)] : index
-    view.store %x0_4_1, %acc_view[%ot0, %oh0, %slot, %dr0_4_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_1, %acc_view[%ot0, %oh0, %slot, %dr0_4_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_2 = vector.extract %of0_4[%e0_2] : vector<8xf32> -> f32
     %dr0_4_2_c = index.constant 68 : index
     %dr0_4_2_a = index.add %my_dim0, %dr0_4_2_c : index
     %dr0_4_2_b = index.add %dr0_4_2_a, %lane_half : index
     %dr0_4_2 = index.assume %dr0_4_2_b [range(%dr0_4_2_b, 0, 255)] : index
-    view.store %x0_4_2, %acc_view[%ot0, %oh0, %slot, %dr0_4_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_2, %acc_view[%ot0, %oh0, %slot, %dr0_4_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_3 = vector.extract %of0_4[%e0_3] : vector<8xf32> -> f32
     %dr0_4_3_c = index.constant 70 : index
     %dr0_4_3_a = index.add %my_dim0, %dr0_4_3_c : index
     %dr0_4_3_b = index.add %dr0_4_3_a, %lane_half : index
     %dr0_4_3 = index.assume %dr0_4_3_b [range(%dr0_4_3_b, 0, 255)] : index
-    view.store %x0_4_3, %acc_view[%ot0, %oh0, %slot, %dr0_4_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_3, %acc_view[%ot0, %oh0, %slot, %dr0_4_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_4 = vector.extract %of0_4[%e0_4] : vector<8xf32> -> f32
     %dr0_4_4_c = index.constant 72 : index
     %dr0_4_4_a = index.add %my_dim0, %dr0_4_4_c : index
     %dr0_4_4_b = index.add %dr0_4_4_a, %lane_half : index
     %dr0_4_4 = index.assume %dr0_4_4_b [range(%dr0_4_4_b, 0, 255)] : index
-    view.store %x0_4_4, %acc_view[%ot0, %oh0, %slot, %dr0_4_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_4, %acc_view[%ot0, %oh0, %slot, %dr0_4_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_5 = vector.extract %of0_4[%e0_5] : vector<8xf32> -> f32
     %dr0_4_5_c = index.constant 74 : index
     %dr0_4_5_a = index.add %my_dim0, %dr0_4_5_c : index
     %dr0_4_5_b = index.add %dr0_4_5_a, %lane_half : index
     %dr0_4_5 = index.assume %dr0_4_5_b [range(%dr0_4_5_b, 0, 255)] : index
-    view.store %x0_4_5, %acc_view[%ot0, %oh0, %slot, %dr0_4_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_5, %acc_view[%ot0, %oh0, %slot, %dr0_4_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_6 = vector.extract %of0_4[%e0_6] : vector<8xf32> -> f32
     %dr0_4_6_c = index.constant 76 : index
     %dr0_4_6_a = index.add %my_dim0, %dr0_4_6_c : index
     %dr0_4_6_b = index.add %dr0_4_6_a, %lane_half : index
     %dr0_4_6 = index.assume %dr0_4_6_b [range(%dr0_4_6_b, 0, 255)] : index
-    view.store %x0_4_6, %acc_view[%ot0, %oh0, %slot, %dr0_4_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_6, %acc_view[%ot0, %oh0, %slot, %dr0_4_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_7 = vector.extract %of0_4[%e0_7] : vector<8xf32> -> f32
     %dr0_4_7_c = index.constant 78 : index
     %dr0_4_7_a = index.add %my_dim0, %dr0_4_7_c : index
     %dr0_4_7_b = index.add %dr0_4_7_a, %lane_half : index
     %dr0_4_7 = index.assume %dr0_4_7_b [range(%dr0_4_7_b, 0, 255)] : index
-    view.store %x0_4_7, %acc_view[%ot0, %oh0, %slot, %dr0_4_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_7, %acc_view[%ot0, %oh0, %slot, %dr0_4_7] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_0 = vector.extract %of0_5[%e0_0] : vector<8xf32> -> f32
     %dr0_5_0_c = index.constant 80 : index
     %dr0_5_0_a = index.add %my_dim0, %dr0_5_0_c : index
     %dr0_5_0_b = index.add %dr0_5_0_a, %lane_half : index
     %dr0_5_0 = index.assume %dr0_5_0_b [range(%dr0_5_0_b, 0, 255)] : index
-    view.store %x0_5_0, %acc_view[%ot0, %oh0, %slot, %dr0_5_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_0, %acc_view[%ot0, %oh0, %slot, %dr0_5_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_1 = vector.extract %of0_5[%e0_1] : vector<8xf32> -> f32
     %dr0_5_1_c = index.constant 82 : index
     %dr0_5_1_a = index.add %my_dim0, %dr0_5_1_c : index
     %dr0_5_1_b = index.add %dr0_5_1_a, %lane_half : index
     %dr0_5_1 = index.assume %dr0_5_1_b [range(%dr0_5_1_b, 0, 255)] : index
-    view.store %x0_5_1, %acc_view[%ot0, %oh0, %slot, %dr0_5_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_1, %acc_view[%ot0, %oh0, %slot, %dr0_5_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_2 = vector.extract %of0_5[%e0_2] : vector<8xf32> -> f32
     %dr0_5_2_c = index.constant 84 : index
     %dr0_5_2_a = index.add %my_dim0, %dr0_5_2_c : index
     %dr0_5_2_b = index.add %dr0_5_2_a, %lane_half : index
     %dr0_5_2 = index.assume %dr0_5_2_b [range(%dr0_5_2_b, 0, 255)] : index
-    view.store %x0_5_2, %acc_view[%ot0, %oh0, %slot, %dr0_5_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_2, %acc_view[%ot0, %oh0, %slot, %dr0_5_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_3 = vector.extract %of0_5[%e0_3] : vector<8xf32> -> f32
     %dr0_5_3_c = index.constant 86 : index
     %dr0_5_3_a = index.add %my_dim0, %dr0_5_3_c : index
     %dr0_5_3_b = index.add %dr0_5_3_a, %lane_half : index
     %dr0_5_3 = index.assume %dr0_5_3_b [range(%dr0_5_3_b, 0, 255)] : index
-    view.store %x0_5_3, %acc_view[%ot0, %oh0, %slot, %dr0_5_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_3, %acc_view[%ot0, %oh0, %slot, %dr0_5_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_4 = vector.extract %of0_5[%e0_4] : vector<8xf32> -> f32
     %dr0_5_4_c = index.constant 88 : index
     %dr0_5_4_a = index.add %my_dim0, %dr0_5_4_c : index
     %dr0_5_4_b = index.add %dr0_5_4_a, %lane_half : index
     %dr0_5_4 = index.assume %dr0_5_4_b [range(%dr0_5_4_b, 0, 255)] : index
-    view.store %x0_5_4, %acc_view[%ot0, %oh0, %slot, %dr0_5_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_4, %acc_view[%ot0, %oh0, %slot, %dr0_5_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_5 = vector.extract %of0_5[%e0_5] : vector<8xf32> -> f32
     %dr0_5_5_c = index.constant 90 : index
     %dr0_5_5_a = index.add %my_dim0, %dr0_5_5_c : index
     %dr0_5_5_b = index.add %dr0_5_5_a, %lane_half : index
     %dr0_5_5 = index.assume %dr0_5_5_b [range(%dr0_5_5_b, 0, 255)] : index
-    view.store %x0_5_5, %acc_view[%ot0, %oh0, %slot, %dr0_5_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_5, %acc_view[%ot0, %oh0, %slot, %dr0_5_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_6 = vector.extract %of0_5[%e0_6] : vector<8xf32> -> f32
     %dr0_5_6_c = index.constant 92 : index
     %dr0_5_6_a = index.add %my_dim0, %dr0_5_6_c : index
     %dr0_5_6_b = index.add %dr0_5_6_a, %lane_half : index
     %dr0_5_6 = index.assume %dr0_5_6_b [range(%dr0_5_6_b, 0, 255)] : index
-    view.store %x0_5_6, %acc_view[%ot0, %oh0, %slot, %dr0_5_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_6, %acc_view[%ot0, %oh0, %slot, %dr0_5_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_7 = vector.extract %of0_5[%e0_7] : vector<8xf32> -> f32
     %dr0_5_7_c = index.constant 94 : index
     %dr0_5_7_a = index.add %my_dim0, %dr0_5_7_c : index
     %dr0_5_7_b = index.add %dr0_5_7_a, %lane_half : index
     %dr0_5_7 = index.assume %dr0_5_7_b [range(%dr0_5_7_b, 0, 255)] : index
-    view.store %x0_5_7, %acc_view[%ot0, %oh0, %slot, %dr0_5_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_7, %acc_view[%ot0, %oh0, %slot, %dr0_5_7] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_0 = vector.extract %of0_6[%e0_0] : vector<8xf32> -> f32
     %dr0_6_0_c = index.constant 96 : index
     %dr0_6_0_a = index.add %my_dim0, %dr0_6_0_c : index
     %dr0_6_0_b = index.add %dr0_6_0_a, %lane_half : index
     %dr0_6_0 = index.assume %dr0_6_0_b [range(%dr0_6_0_b, 0, 255)] : index
-    view.store %x0_6_0, %acc_view[%ot0, %oh0, %slot, %dr0_6_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_0, %acc_view[%ot0, %oh0, %slot, %dr0_6_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_1 = vector.extract %of0_6[%e0_1] : vector<8xf32> -> f32
     %dr0_6_1_c = index.constant 98 : index
     %dr0_6_1_a = index.add %my_dim0, %dr0_6_1_c : index
     %dr0_6_1_b = index.add %dr0_6_1_a, %lane_half : index
     %dr0_6_1 = index.assume %dr0_6_1_b [range(%dr0_6_1_b, 0, 255)] : index
-    view.store %x0_6_1, %acc_view[%ot0, %oh0, %slot, %dr0_6_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_1, %acc_view[%ot0, %oh0, %slot, %dr0_6_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_2 = vector.extract %of0_6[%e0_2] : vector<8xf32> -> f32
     %dr0_6_2_c = index.constant 100 : index
     %dr0_6_2_a = index.add %my_dim0, %dr0_6_2_c : index
     %dr0_6_2_b = index.add %dr0_6_2_a, %lane_half : index
     %dr0_6_2 = index.assume %dr0_6_2_b [range(%dr0_6_2_b, 0, 255)] : index
-    view.store %x0_6_2, %acc_view[%ot0, %oh0, %slot, %dr0_6_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_2, %acc_view[%ot0, %oh0, %slot, %dr0_6_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_3 = vector.extract %of0_6[%e0_3] : vector<8xf32> -> f32
     %dr0_6_3_c = index.constant 102 : index
     %dr0_6_3_a = index.add %my_dim0, %dr0_6_3_c : index
     %dr0_6_3_b = index.add %dr0_6_3_a, %lane_half : index
     %dr0_6_3 = index.assume %dr0_6_3_b [range(%dr0_6_3_b, 0, 255)] : index
-    view.store %x0_6_3, %acc_view[%ot0, %oh0, %slot, %dr0_6_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_3, %acc_view[%ot0, %oh0, %slot, %dr0_6_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_4 = vector.extract %of0_6[%e0_4] : vector<8xf32> -> f32
     %dr0_6_4_c = index.constant 104 : index
     %dr0_6_4_a = index.add %my_dim0, %dr0_6_4_c : index
     %dr0_6_4_b = index.add %dr0_6_4_a, %lane_half : index
     %dr0_6_4 = index.assume %dr0_6_4_b [range(%dr0_6_4_b, 0, 255)] : index
-    view.store %x0_6_4, %acc_view[%ot0, %oh0, %slot, %dr0_6_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_4, %acc_view[%ot0, %oh0, %slot, %dr0_6_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_5 = vector.extract %of0_6[%e0_5] : vector<8xf32> -> f32
     %dr0_6_5_c = index.constant 106 : index
     %dr0_6_5_a = index.add %my_dim0, %dr0_6_5_c : index
     %dr0_6_5_b = index.add %dr0_6_5_a, %lane_half : index
     %dr0_6_5 = index.assume %dr0_6_5_b [range(%dr0_6_5_b, 0, 255)] : index
-    view.store %x0_6_5, %acc_view[%ot0, %oh0, %slot, %dr0_6_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_5, %acc_view[%ot0, %oh0, %slot, %dr0_6_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_6 = vector.extract %of0_6[%e0_6] : vector<8xf32> -> f32
     %dr0_6_6_c = index.constant 108 : index
     %dr0_6_6_a = index.add %my_dim0, %dr0_6_6_c : index
     %dr0_6_6_b = index.add %dr0_6_6_a, %lane_half : index
     %dr0_6_6 = index.assume %dr0_6_6_b [range(%dr0_6_6_b, 0, 255)] : index
-    view.store %x0_6_6, %acc_view[%ot0, %oh0, %slot, %dr0_6_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_6, %acc_view[%ot0, %oh0, %slot, %dr0_6_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_7 = vector.extract %of0_6[%e0_7] : vector<8xf32> -> f32
     %dr0_6_7_c = index.constant 110 : index
     %dr0_6_7_a = index.add %my_dim0, %dr0_6_7_c : index
     %dr0_6_7_b = index.add %dr0_6_7_a, %lane_half : index
     %dr0_6_7 = index.assume %dr0_6_7_b [range(%dr0_6_7_b, 0, 255)] : index
-    view.store %x0_6_7, %acc_view[%ot0, %oh0, %slot, %dr0_6_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_7, %acc_view[%ot0, %oh0, %slot, %dr0_6_7] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_0 = vector.extract %of0_7[%e0_0] : vector<8xf32> -> f32
     %dr0_7_0_c = index.constant 112 : index
     %dr0_7_0_a = index.add %my_dim0, %dr0_7_0_c : index
     %dr0_7_0_b = index.add %dr0_7_0_a, %lane_half : index
     %dr0_7_0 = index.assume %dr0_7_0_b [range(%dr0_7_0_b, 0, 255)] : index
-    view.store %x0_7_0, %acc_view[%ot0, %oh0, %slot, %dr0_7_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_0, %acc_view[%ot0, %oh0, %slot, %dr0_7_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_1 = vector.extract %of0_7[%e0_1] : vector<8xf32> -> f32
     %dr0_7_1_c = index.constant 114 : index
     %dr0_7_1_a = index.add %my_dim0, %dr0_7_1_c : index
     %dr0_7_1_b = index.add %dr0_7_1_a, %lane_half : index
     %dr0_7_1 = index.assume %dr0_7_1_b [range(%dr0_7_1_b, 0, 255)] : index
-    view.store %x0_7_1, %acc_view[%ot0, %oh0, %slot, %dr0_7_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_1, %acc_view[%ot0, %oh0, %slot, %dr0_7_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_2 = vector.extract %of0_7[%e0_2] : vector<8xf32> -> f32
     %dr0_7_2_c = index.constant 116 : index
     %dr0_7_2_a = index.add %my_dim0, %dr0_7_2_c : index
     %dr0_7_2_b = index.add %dr0_7_2_a, %lane_half : index
     %dr0_7_2 = index.assume %dr0_7_2_b [range(%dr0_7_2_b, 0, 255)] : index
-    view.store %x0_7_2, %acc_view[%ot0, %oh0, %slot, %dr0_7_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_2, %acc_view[%ot0, %oh0, %slot, %dr0_7_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_3 = vector.extract %of0_7[%e0_3] : vector<8xf32> -> f32
     %dr0_7_3_c = index.constant 118 : index
     %dr0_7_3_a = index.add %my_dim0, %dr0_7_3_c : index
     %dr0_7_3_b = index.add %dr0_7_3_a, %lane_half : index
     %dr0_7_3 = index.assume %dr0_7_3_b [range(%dr0_7_3_b, 0, 255)] : index
-    view.store %x0_7_3, %acc_view[%ot0, %oh0, %slot, %dr0_7_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_3, %acc_view[%ot0, %oh0, %slot, %dr0_7_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_4 = vector.extract %of0_7[%e0_4] : vector<8xf32> -> f32
     %dr0_7_4_c = index.constant 120 : index
     %dr0_7_4_a = index.add %my_dim0, %dr0_7_4_c : index
     %dr0_7_4_b = index.add %dr0_7_4_a, %lane_half : index
     %dr0_7_4 = index.assume %dr0_7_4_b [range(%dr0_7_4_b, 0, 255)] : index
-    view.store %x0_7_4, %acc_view[%ot0, %oh0, %slot, %dr0_7_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_4, %acc_view[%ot0, %oh0, %slot, %dr0_7_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_5 = vector.extract %of0_7[%e0_5] : vector<8xf32> -> f32
     %dr0_7_5_c = index.constant 122 : index
     %dr0_7_5_a = index.add %my_dim0, %dr0_7_5_c : index
     %dr0_7_5_b = index.add %dr0_7_5_a, %lane_half : index
     %dr0_7_5 = index.assume %dr0_7_5_b [range(%dr0_7_5_b, 0, 255)] : index
-    view.store %x0_7_5, %acc_view[%ot0, %oh0, %slot, %dr0_7_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_5, %acc_view[%ot0, %oh0, %slot, %dr0_7_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_6 = vector.extract %of0_7[%e0_6] : vector<8xf32> -> f32
     %dr0_7_6_c = index.constant 124 : index
     %dr0_7_6_a = index.add %my_dim0, %dr0_7_6_c : index
     %dr0_7_6_b = index.add %dr0_7_6_a, %lane_half : index
     %dr0_7_6 = index.assume %dr0_7_6_b [range(%dr0_7_6_b, 0, 255)] : index
-    view.store %x0_7_6, %acc_view[%ot0, %oh0, %slot, %dr0_7_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_6, %acc_view[%ot0, %oh0, %slot, %dr0_7_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_7 = vector.extract %of0_7[%e0_7] : vector<8xf32> -> f32
     %dr0_7_7_c = index.constant 126 : index
     %dr0_7_7_a = index.add %my_dim0, %dr0_7_7_c : index
     %dr0_7_7_b = index.add %dr0_7_7_a, %lane_half : index
     %dr0_7_7 = index.assume %dr0_7_7_b [range(%dr0_7_7_b, 0, 255)] : index
-    view.store %x0_7_7, %acc_view[%ot0, %oh0, %slot, %dr0_7_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_7, %acc_view[%ot0, %oh0, %slot, %dr0_7_7] : f32, view<[%tokens]x16x128x256xf32>
     %wml0_a = index.cmp eq, %dhalf, %c0 : index
     %wml0_b = index.cmp eq, %lane_half, %c0 : index
     %wml0 = scalar.andi %wml0_a, %wml0_b : i1
     scf.if %wml0 {
-      view.store %mf_out, %ml_view[%ot0, %oh0, %slot, 0] : f32, view<[%tokens]x16x64x2xf32>
-      view.store %lf_out, %ml_view[%ot0, %oh0, %slot, 1] : f32, view<[%tokens]x16x64x2xf32>
+      view.store %mf_out, %ml_view[%ot0, %oh0, %slot, 0] : f32, view<[%tokens]x16x128x2xf32>
+      view.store %lf_out, %ml_view[%ot0, %oh0, %slot, 1] : f32, view<[%tokens]x16x128x2xf32>
     }
   }
   scf.if %creal1 {
@@ -68120,391 +68145,391 @@ kernel.def target(@rdna3) export("g_attention_span11") @g_attention_span11(%toke
     %dr1_0_0_a = index.add %my_dim0, %dr1_0_0_c : index
     %dr1_0_0_b = index.add %dr1_0_0_a, %lane_half : index
     %dr1_0_0 = index.assume %dr1_0_0_b [range(%dr1_0_0_b, 0, 255)] : index
-    view.store %x1_0_0, %acc_view[%ot1, %oh1, %slot, %dr1_0_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_0, %acc_view[%ot1, %oh1, %slot, %dr1_0_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_0_1 = vector.extract %of1_0[%e0_1] : vector<8xf32> -> f32
     %dr1_0_1_c = index.constant 2 : index
     %dr1_0_1_a = index.add %my_dim0, %dr1_0_1_c : index
     %dr1_0_1_b = index.add %dr1_0_1_a, %lane_half : index
     %dr1_0_1 = index.assume %dr1_0_1_b [range(%dr1_0_1_b, 0, 255)] : index
-    view.store %x1_0_1, %acc_view[%ot1, %oh1, %slot, %dr1_0_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_1, %acc_view[%ot1, %oh1, %slot, %dr1_0_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_0_2 = vector.extract %of1_0[%e0_2] : vector<8xf32> -> f32
     %dr1_0_2_c = index.constant 4 : index
     %dr1_0_2_a = index.add %my_dim0, %dr1_0_2_c : index
     %dr1_0_2_b = index.add %dr1_0_2_a, %lane_half : index
     %dr1_0_2 = index.assume %dr1_0_2_b [range(%dr1_0_2_b, 0, 255)] : index
-    view.store %x1_0_2, %acc_view[%ot1, %oh1, %slot, %dr1_0_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_2, %acc_view[%ot1, %oh1, %slot, %dr1_0_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_0_3 = vector.extract %of1_0[%e0_3] : vector<8xf32> -> f32
     %dr1_0_3_c = index.constant 6 : index
     %dr1_0_3_a = index.add %my_dim0, %dr1_0_3_c : index
     %dr1_0_3_b = index.add %dr1_0_3_a, %lane_half : index
     %dr1_0_3 = index.assume %dr1_0_3_b [range(%dr1_0_3_b, 0, 255)] : index
-    view.store %x1_0_3, %acc_view[%ot1, %oh1, %slot, %dr1_0_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_3, %acc_view[%ot1, %oh1, %slot, %dr1_0_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_0_4 = vector.extract %of1_0[%e0_4] : vector<8xf32> -> f32
     %dr1_0_4_c = index.constant 8 : index
     %dr1_0_4_a = index.add %my_dim0, %dr1_0_4_c : index
     %dr1_0_4_b = index.add %dr1_0_4_a, %lane_half : index
     %dr1_0_4 = index.assume %dr1_0_4_b [range(%dr1_0_4_b, 0, 255)] : index
-    view.store %x1_0_4, %acc_view[%ot1, %oh1, %slot, %dr1_0_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_4, %acc_view[%ot1, %oh1, %slot, %dr1_0_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_0_5 = vector.extract %of1_0[%e0_5] : vector<8xf32> -> f32
     %dr1_0_5_c = index.constant 10 : index
     %dr1_0_5_a = index.add %my_dim0, %dr1_0_5_c : index
     %dr1_0_5_b = index.add %dr1_0_5_a, %lane_half : index
     %dr1_0_5 = index.assume %dr1_0_5_b [range(%dr1_0_5_b, 0, 255)] : index
-    view.store %x1_0_5, %acc_view[%ot1, %oh1, %slot, %dr1_0_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_5, %acc_view[%ot1, %oh1, %slot, %dr1_0_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_0_6 = vector.extract %of1_0[%e0_6] : vector<8xf32> -> f32
     %dr1_0_6_c = index.constant 12 : index
     %dr1_0_6_a = index.add %my_dim0, %dr1_0_6_c : index
     %dr1_0_6_b = index.add %dr1_0_6_a, %lane_half : index
     %dr1_0_6 = index.assume %dr1_0_6_b [range(%dr1_0_6_b, 0, 255)] : index
-    view.store %x1_0_6, %acc_view[%ot1, %oh1, %slot, %dr1_0_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_6, %acc_view[%ot1, %oh1, %slot, %dr1_0_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_0_7 = vector.extract %of1_0[%e0_7] : vector<8xf32> -> f32
     %dr1_0_7_c = index.constant 14 : index
     %dr1_0_7_a = index.add %my_dim0, %dr1_0_7_c : index
     %dr1_0_7_b = index.add %dr1_0_7_a, %lane_half : index
     %dr1_0_7 = index.assume %dr1_0_7_b [range(%dr1_0_7_b, 0, 255)] : index
-    view.store %x1_0_7, %acc_view[%ot1, %oh1, %slot, %dr1_0_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_7, %acc_view[%ot1, %oh1, %slot, %dr1_0_7] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_0 = vector.extract %of1_1[%e0_0] : vector<8xf32> -> f32
     %dr1_1_0_c = index.constant 16 : index
     %dr1_1_0_a = index.add %my_dim0, %dr1_1_0_c : index
     %dr1_1_0_b = index.add %dr1_1_0_a, %lane_half : index
     %dr1_1_0 = index.assume %dr1_1_0_b [range(%dr1_1_0_b, 0, 255)] : index
-    view.store %x1_1_0, %acc_view[%ot1, %oh1, %slot, %dr1_1_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_0, %acc_view[%ot1, %oh1, %slot, %dr1_1_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_1 = vector.extract %of1_1[%e0_1] : vector<8xf32> -> f32
     %dr1_1_1_c = index.constant 18 : index
     %dr1_1_1_a = index.add %my_dim0, %dr1_1_1_c : index
     %dr1_1_1_b = index.add %dr1_1_1_a, %lane_half : index
     %dr1_1_1 = index.assume %dr1_1_1_b [range(%dr1_1_1_b, 0, 255)] : index
-    view.store %x1_1_1, %acc_view[%ot1, %oh1, %slot, %dr1_1_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_1, %acc_view[%ot1, %oh1, %slot, %dr1_1_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_2 = vector.extract %of1_1[%e0_2] : vector<8xf32> -> f32
     %dr1_1_2_c = index.constant 20 : index
     %dr1_1_2_a = index.add %my_dim0, %dr1_1_2_c : index
     %dr1_1_2_b = index.add %dr1_1_2_a, %lane_half : index
     %dr1_1_2 = index.assume %dr1_1_2_b [range(%dr1_1_2_b, 0, 255)] : index
-    view.store %x1_1_2, %acc_view[%ot1, %oh1, %slot, %dr1_1_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_2, %acc_view[%ot1, %oh1, %slot, %dr1_1_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_3 = vector.extract %of1_1[%e0_3] : vector<8xf32> -> f32
     %dr1_1_3_c = index.constant 22 : index
     %dr1_1_3_a = index.add %my_dim0, %dr1_1_3_c : index
     %dr1_1_3_b = index.add %dr1_1_3_a, %lane_half : index
     %dr1_1_3 = index.assume %dr1_1_3_b [range(%dr1_1_3_b, 0, 255)] : index
-    view.store %x1_1_3, %acc_view[%ot1, %oh1, %slot, %dr1_1_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_3, %acc_view[%ot1, %oh1, %slot, %dr1_1_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_4 = vector.extract %of1_1[%e0_4] : vector<8xf32> -> f32
     %dr1_1_4_c = index.constant 24 : index
     %dr1_1_4_a = index.add %my_dim0, %dr1_1_4_c : index
     %dr1_1_4_b = index.add %dr1_1_4_a, %lane_half : index
     %dr1_1_4 = index.assume %dr1_1_4_b [range(%dr1_1_4_b, 0, 255)] : index
-    view.store %x1_1_4, %acc_view[%ot1, %oh1, %slot, %dr1_1_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_4, %acc_view[%ot1, %oh1, %slot, %dr1_1_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_5 = vector.extract %of1_1[%e0_5] : vector<8xf32> -> f32
     %dr1_1_5_c = index.constant 26 : index
     %dr1_1_5_a = index.add %my_dim0, %dr1_1_5_c : index
     %dr1_1_5_b = index.add %dr1_1_5_a, %lane_half : index
     %dr1_1_5 = index.assume %dr1_1_5_b [range(%dr1_1_5_b, 0, 255)] : index
-    view.store %x1_1_5, %acc_view[%ot1, %oh1, %slot, %dr1_1_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_5, %acc_view[%ot1, %oh1, %slot, %dr1_1_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_6 = vector.extract %of1_1[%e0_6] : vector<8xf32> -> f32
     %dr1_1_6_c = index.constant 28 : index
     %dr1_1_6_a = index.add %my_dim0, %dr1_1_6_c : index
     %dr1_1_6_b = index.add %dr1_1_6_a, %lane_half : index
     %dr1_1_6 = index.assume %dr1_1_6_b [range(%dr1_1_6_b, 0, 255)] : index
-    view.store %x1_1_6, %acc_view[%ot1, %oh1, %slot, %dr1_1_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_6, %acc_view[%ot1, %oh1, %slot, %dr1_1_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_7 = vector.extract %of1_1[%e0_7] : vector<8xf32> -> f32
     %dr1_1_7_c = index.constant 30 : index
     %dr1_1_7_a = index.add %my_dim0, %dr1_1_7_c : index
     %dr1_1_7_b = index.add %dr1_1_7_a, %lane_half : index
     %dr1_1_7 = index.assume %dr1_1_7_b [range(%dr1_1_7_b, 0, 255)] : index
-    view.store %x1_1_7, %acc_view[%ot1, %oh1, %slot, %dr1_1_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_7, %acc_view[%ot1, %oh1, %slot, %dr1_1_7] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_0 = vector.extract %of1_2[%e0_0] : vector<8xf32> -> f32
     %dr1_2_0_c = index.constant 32 : index
     %dr1_2_0_a = index.add %my_dim0, %dr1_2_0_c : index
     %dr1_2_0_b = index.add %dr1_2_0_a, %lane_half : index
     %dr1_2_0 = index.assume %dr1_2_0_b [range(%dr1_2_0_b, 0, 255)] : index
-    view.store %x1_2_0, %acc_view[%ot1, %oh1, %slot, %dr1_2_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_0, %acc_view[%ot1, %oh1, %slot, %dr1_2_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_1 = vector.extract %of1_2[%e0_1] : vector<8xf32> -> f32
     %dr1_2_1_c = index.constant 34 : index
     %dr1_2_1_a = index.add %my_dim0, %dr1_2_1_c : index
     %dr1_2_1_b = index.add %dr1_2_1_a, %lane_half : index
     %dr1_2_1 = index.assume %dr1_2_1_b [range(%dr1_2_1_b, 0, 255)] : index
-    view.store %x1_2_1, %acc_view[%ot1, %oh1, %slot, %dr1_2_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_1, %acc_view[%ot1, %oh1, %slot, %dr1_2_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_2 = vector.extract %of1_2[%e0_2] : vector<8xf32> -> f32
     %dr1_2_2_c = index.constant 36 : index
     %dr1_2_2_a = index.add %my_dim0, %dr1_2_2_c : index
     %dr1_2_2_b = index.add %dr1_2_2_a, %lane_half : index
     %dr1_2_2 = index.assume %dr1_2_2_b [range(%dr1_2_2_b, 0, 255)] : index
-    view.store %x1_2_2, %acc_view[%ot1, %oh1, %slot, %dr1_2_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_2, %acc_view[%ot1, %oh1, %slot, %dr1_2_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_3 = vector.extract %of1_2[%e0_3] : vector<8xf32> -> f32
     %dr1_2_3_c = index.constant 38 : index
     %dr1_2_3_a = index.add %my_dim0, %dr1_2_3_c : index
     %dr1_2_3_b = index.add %dr1_2_3_a, %lane_half : index
     %dr1_2_3 = index.assume %dr1_2_3_b [range(%dr1_2_3_b, 0, 255)] : index
-    view.store %x1_2_3, %acc_view[%ot1, %oh1, %slot, %dr1_2_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_3, %acc_view[%ot1, %oh1, %slot, %dr1_2_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_4 = vector.extract %of1_2[%e0_4] : vector<8xf32> -> f32
     %dr1_2_4_c = index.constant 40 : index
     %dr1_2_4_a = index.add %my_dim0, %dr1_2_4_c : index
     %dr1_2_4_b = index.add %dr1_2_4_a, %lane_half : index
     %dr1_2_4 = index.assume %dr1_2_4_b [range(%dr1_2_4_b, 0, 255)] : index
-    view.store %x1_2_4, %acc_view[%ot1, %oh1, %slot, %dr1_2_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_4, %acc_view[%ot1, %oh1, %slot, %dr1_2_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_5 = vector.extract %of1_2[%e0_5] : vector<8xf32> -> f32
     %dr1_2_5_c = index.constant 42 : index
     %dr1_2_5_a = index.add %my_dim0, %dr1_2_5_c : index
     %dr1_2_5_b = index.add %dr1_2_5_a, %lane_half : index
     %dr1_2_5 = index.assume %dr1_2_5_b [range(%dr1_2_5_b, 0, 255)] : index
-    view.store %x1_2_5, %acc_view[%ot1, %oh1, %slot, %dr1_2_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_5, %acc_view[%ot1, %oh1, %slot, %dr1_2_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_6 = vector.extract %of1_2[%e0_6] : vector<8xf32> -> f32
     %dr1_2_6_c = index.constant 44 : index
     %dr1_2_6_a = index.add %my_dim0, %dr1_2_6_c : index
     %dr1_2_6_b = index.add %dr1_2_6_a, %lane_half : index
     %dr1_2_6 = index.assume %dr1_2_6_b [range(%dr1_2_6_b, 0, 255)] : index
-    view.store %x1_2_6, %acc_view[%ot1, %oh1, %slot, %dr1_2_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_6, %acc_view[%ot1, %oh1, %slot, %dr1_2_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_7 = vector.extract %of1_2[%e0_7] : vector<8xf32> -> f32
     %dr1_2_7_c = index.constant 46 : index
     %dr1_2_7_a = index.add %my_dim0, %dr1_2_7_c : index
     %dr1_2_7_b = index.add %dr1_2_7_a, %lane_half : index
     %dr1_2_7 = index.assume %dr1_2_7_b [range(%dr1_2_7_b, 0, 255)] : index
-    view.store %x1_2_7, %acc_view[%ot1, %oh1, %slot, %dr1_2_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_7, %acc_view[%ot1, %oh1, %slot, %dr1_2_7] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_0 = vector.extract %of1_3[%e0_0] : vector<8xf32> -> f32
     %dr1_3_0_c = index.constant 48 : index
     %dr1_3_0_a = index.add %my_dim0, %dr1_3_0_c : index
     %dr1_3_0_b = index.add %dr1_3_0_a, %lane_half : index
     %dr1_3_0 = index.assume %dr1_3_0_b [range(%dr1_3_0_b, 0, 255)] : index
-    view.store %x1_3_0, %acc_view[%ot1, %oh1, %slot, %dr1_3_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_0, %acc_view[%ot1, %oh1, %slot, %dr1_3_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_1 = vector.extract %of1_3[%e0_1] : vector<8xf32> -> f32
     %dr1_3_1_c = index.constant 50 : index
     %dr1_3_1_a = index.add %my_dim0, %dr1_3_1_c : index
     %dr1_3_1_b = index.add %dr1_3_1_a, %lane_half : index
     %dr1_3_1 = index.assume %dr1_3_1_b [range(%dr1_3_1_b, 0, 255)] : index
-    view.store %x1_3_1, %acc_view[%ot1, %oh1, %slot, %dr1_3_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_1, %acc_view[%ot1, %oh1, %slot, %dr1_3_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_2 = vector.extract %of1_3[%e0_2] : vector<8xf32> -> f32
     %dr1_3_2_c = index.constant 52 : index
     %dr1_3_2_a = index.add %my_dim0, %dr1_3_2_c : index
     %dr1_3_2_b = index.add %dr1_3_2_a, %lane_half : index
     %dr1_3_2 = index.assume %dr1_3_2_b [range(%dr1_3_2_b, 0, 255)] : index
-    view.store %x1_3_2, %acc_view[%ot1, %oh1, %slot, %dr1_3_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_2, %acc_view[%ot1, %oh1, %slot, %dr1_3_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_3 = vector.extract %of1_3[%e0_3] : vector<8xf32> -> f32
     %dr1_3_3_c = index.constant 54 : index
     %dr1_3_3_a = index.add %my_dim0, %dr1_3_3_c : index
     %dr1_3_3_b = index.add %dr1_3_3_a, %lane_half : index
     %dr1_3_3 = index.assume %dr1_3_3_b [range(%dr1_3_3_b, 0, 255)] : index
-    view.store %x1_3_3, %acc_view[%ot1, %oh1, %slot, %dr1_3_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_3, %acc_view[%ot1, %oh1, %slot, %dr1_3_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_4 = vector.extract %of1_3[%e0_4] : vector<8xf32> -> f32
     %dr1_3_4_c = index.constant 56 : index
     %dr1_3_4_a = index.add %my_dim0, %dr1_3_4_c : index
     %dr1_3_4_b = index.add %dr1_3_4_a, %lane_half : index
     %dr1_3_4 = index.assume %dr1_3_4_b [range(%dr1_3_4_b, 0, 255)] : index
-    view.store %x1_3_4, %acc_view[%ot1, %oh1, %slot, %dr1_3_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_4, %acc_view[%ot1, %oh1, %slot, %dr1_3_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_5 = vector.extract %of1_3[%e0_5] : vector<8xf32> -> f32
     %dr1_3_5_c = index.constant 58 : index
     %dr1_3_5_a = index.add %my_dim0, %dr1_3_5_c : index
     %dr1_3_5_b = index.add %dr1_3_5_a, %lane_half : index
     %dr1_3_5 = index.assume %dr1_3_5_b [range(%dr1_3_5_b, 0, 255)] : index
-    view.store %x1_3_5, %acc_view[%ot1, %oh1, %slot, %dr1_3_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_5, %acc_view[%ot1, %oh1, %slot, %dr1_3_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_6 = vector.extract %of1_3[%e0_6] : vector<8xf32> -> f32
     %dr1_3_6_c = index.constant 60 : index
     %dr1_3_6_a = index.add %my_dim0, %dr1_3_6_c : index
     %dr1_3_6_b = index.add %dr1_3_6_a, %lane_half : index
     %dr1_3_6 = index.assume %dr1_3_6_b [range(%dr1_3_6_b, 0, 255)] : index
-    view.store %x1_3_6, %acc_view[%ot1, %oh1, %slot, %dr1_3_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_6, %acc_view[%ot1, %oh1, %slot, %dr1_3_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_7 = vector.extract %of1_3[%e0_7] : vector<8xf32> -> f32
     %dr1_3_7_c = index.constant 62 : index
     %dr1_3_7_a = index.add %my_dim0, %dr1_3_7_c : index
     %dr1_3_7_b = index.add %dr1_3_7_a, %lane_half : index
     %dr1_3_7 = index.assume %dr1_3_7_b [range(%dr1_3_7_b, 0, 255)] : index
-    view.store %x1_3_7, %acc_view[%ot1, %oh1, %slot, %dr1_3_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_7, %acc_view[%ot1, %oh1, %slot, %dr1_3_7] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_0 = vector.extract %of1_4[%e0_0] : vector<8xf32> -> f32
     %dr1_4_0_c = index.constant 64 : index
     %dr1_4_0_a = index.add %my_dim0, %dr1_4_0_c : index
     %dr1_4_0_b = index.add %dr1_4_0_a, %lane_half : index
     %dr1_4_0 = index.assume %dr1_4_0_b [range(%dr1_4_0_b, 0, 255)] : index
-    view.store %x1_4_0, %acc_view[%ot1, %oh1, %slot, %dr1_4_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_0, %acc_view[%ot1, %oh1, %slot, %dr1_4_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_1 = vector.extract %of1_4[%e0_1] : vector<8xf32> -> f32
     %dr1_4_1_c = index.constant 66 : index
     %dr1_4_1_a = index.add %my_dim0, %dr1_4_1_c : index
     %dr1_4_1_b = index.add %dr1_4_1_a, %lane_half : index
     %dr1_4_1 = index.assume %dr1_4_1_b [range(%dr1_4_1_b, 0, 255)] : index
-    view.store %x1_4_1, %acc_view[%ot1, %oh1, %slot, %dr1_4_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_1, %acc_view[%ot1, %oh1, %slot, %dr1_4_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_2 = vector.extract %of1_4[%e0_2] : vector<8xf32> -> f32
     %dr1_4_2_c = index.constant 68 : index
     %dr1_4_2_a = index.add %my_dim0, %dr1_4_2_c : index
     %dr1_4_2_b = index.add %dr1_4_2_a, %lane_half : index
     %dr1_4_2 = index.assume %dr1_4_2_b [range(%dr1_4_2_b, 0, 255)] : index
-    view.store %x1_4_2, %acc_view[%ot1, %oh1, %slot, %dr1_4_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_2, %acc_view[%ot1, %oh1, %slot, %dr1_4_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_3 = vector.extract %of1_4[%e0_3] : vector<8xf32> -> f32
     %dr1_4_3_c = index.constant 70 : index
     %dr1_4_3_a = index.add %my_dim0, %dr1_4_3_c : index
     %dr1_4_3_b = index.add %dr1_4_3_a, %lane_half : index
     %dr1_4_3 = index.assume %dr1_4_3_b [range(%dr1_4_3_b, 0, 255)] : index
-    view.store %x1_4_3, %acc_view[%ot1, %oh1, %slot, %dr1_4_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_3, %acc_view[%ot1, %oh1, %slot, %dr1_4_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_4 = vector.extract %of1_4[%e0_4] : vector<8xf32> -> f32
     %dr1_4_4_c = index.constant 72 : index
     %dr1_4_4_a = index.add %my_dim0, %dr1_4_4_c : index
     %dr1_4_4_b = index.add %dr1_4_4_a, %lane_half : index
     %dr1_4_4 = index.assume %dr1_4_4_b [range(%dr1_4_4_b, 0, 255)] : index
-    view.store %x1_4_4, %acc_view[%ot1, %oh1, %slot, %dr1_4_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_4, %acc_view[%ot1, %oh1, %slot, %dr1_4_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_5 = vector.extract %of1_4[%e0_5] : vector<8xf32> -> f32
     %dr1_4_5_c = index.constant 74 : index
     %dr1_4_5_a = index.add %my_dim0, %dr1_4_5_c : index
     %dr1_4_5_b = index.add %dr1_4_5_a, %lane_half : index
     %dr1_4_5 = index.assume %dr1_4_5_b [range(%dr1_4_5_b, 0, 255)] : index
-    view.store %x1_4_5, %acc_view[%ot1, %oh1, %slot, %dr1_4_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_5, %acc_view[%ot1, %oh1, %slot, %dr1_4_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_6 = vector.extract %of1_4[%e0_6] : vector<8xf32> -> f32
     %dr1_4_6_c = index.constant 76 : index
     %dr1_4_6_a = index.add %my_dim0, %dr1_4_6_c : index
     %dr1_4_6_b = index.add %dr1_4_6_a, %lane_half : index
     %dr1_4_6 = index.assume %dr1_4_6_b [range(%dr1_4_6_b, 0, 255)] : index
-    view.store %x1_4_6, %acc_view[%ot1, %oh1, %slot, %dr1_4_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_6, %acc_view[%ot1, %oh1, %slot, %dr1_4_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_7 = vector.extract %of1_4[%e0_7] : vector<8xf32> -> f32
     %dr1_4_7_c = index.constant 78 : index
     %dr1_4_7_a = index.add %my_dim0, %dr1_4_7_c : index
     %dr1_4_7_b = index.add %dr1_4_7_a, %lane_half : index
     %dr1_4_7 = index.assume %dr1_4_7_b [range(%dr1_4_7_b, 0, 255)] : index
-    view.store %x1_4_7, %acc_view[%ot1, %oh1, %slot, %dr1_4_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_7, %acc_view[%ot1, %oh1, %slot, %dr1_4_7] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_0 = vector.extract %of1_5[%e0_0] : vector<8xf32> -> f32
     %dr1_5_0_c = index.constant 80 : index
     %dr1_5_0_a = index.add %my_dim0, %dr1_5_0_c : index
     %dr1_5_0_b = index.add %dr1_5_0_a, %lane_half : index
     %dr1_5_0 = index.assume %dr1_5_0_b [range(%dr1_5_0_b, 0, 255)] : index
-    view.store %x1_5_0, %acc_view[%ot1, %oh1, %slot, %dr1_5_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_0, %acc_view[%ot1, %oh1, %slot, %dr1_5_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_1 = vector.extract %of1_5[%e0_1] : vector<8xf32> -> f32
     %dr1_5_1_c = index.constant 82 : index
     %dr1_5_1_a = index.add %my_dim0, %dr1_5_1_c : index
     %dr1_5_1_b = index.add %dr1_5_1_a, %lane_half : index
     %dr1_5_1 = index.assume %dr1_5_1_b [range(%dr1_5_1_b, 0, 255)] : index
-    view.store %x1_5_1, %acc_view[%ot1, %oh1, %slot, %dr1_5_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_1, %acc_view[%ot1, %oh1, %slot, %dr1_5_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_2 = vector.extract %of1_5[%e0_2] : vector<8xf32> -> f32
     %dr1_5_2_c = index.constant 84 : index
     %dr1_5_2_a = index.add %my_dim0, %dr1_5_2_c : index
     %dr1_5_2_b = index.add %dr1_5_2_a, %lane_half : index
     %dr1_5_2 = index.assume %dr1_5_2_b [range(%dr1_5_2_b, 0, 255)] : index
-    view.store %x1_5_2, %acc_view[%ot1, %oh1, %slot, %dr1_5_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_2, %acc_view[%ot1, %oh1, %slot, %dr1_5_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_3 = vector.extract %of1_5[%e0_3] : vector<8xf32> -> f32
     %dr1_5_3_c = index.constant 86 : index
     %dr1_5_3_a = index.add %my_dim0, %dr1_5_3_c : index
     %dr1_5_3_b = index.add %dr1_5_3_a, %lane_half : index
     %dr1_5_3 = index.assume %dr1_5_3_b [range(%dr1_5_3_b, 0, 255)] : index
-    view.store %x1_5_3, %acc_view[%ot1, %oh1, %slot, %dr1_5_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_3, %acc_view[%ot1, %oh1, %slot, %dr1_5_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_4 = vector.extract %of1_5[%e0_4] : vector<8xf32> -> f32
     %dr1_5_4_c = index.constant 88 : index
     %dr1_5_4_a = index.add %my_dim0, %dr1_5_4_c : index
     %dr1_5_4_b = index.add %dr1_5_4_a, %lane_half : index
     %dr1_5_4 = index.assume %dr1_5_4_b [range(%dr1_5_4_b, 0, 255)] : index
-    view.store %x1_5_4, %acc_view[%ot1, %oh1, %slot, %dr1_5_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_4, %acc_view[%ot1, %oh1, %slot, %dr1_5_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_5 = vector.extract %of1_5[%e0_5] : vector<8xf32> -> f32
     %dr1_5_5_c = index.constant 90 : index
     %dr1_5_5_a = index.add %my_dim0, %dr1_5_5_c : index
     %dr1_5_5_b = index.add %dr1_5_5_a, %lane_half : index
     %dr1_5_5 = index.assume %dr1_5_5_b [range(%dr1_5_5_b, 0, 255)] : index
-    view.store %x1_5_5, %acc_view[%ot1, %oh1, %slot, %dr1_5_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_5, %acc_view[%ot1, %oh1, %slot, %dr1_5_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_6 = vector.extract %of1_5[%e0_6] : vector<8xf32> -> f32
     %dr1_5_6_c = index.constant 92 : index
     %dr1_5_6_a = index.add %my_dim0, %dr1_5_6_c : index
     %dr1_5_6_b = index.add %dr1_5_6_a, %lane_half : index
     %dr1_5_6 = index.assume %dr1_5_6_b [range(%dr1_5_6_b, 0, 255)] : index
-    view.store %x1_5_6, %acc_view[%ot1, %oh1, %slot, %dr1_5_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_6, %acc_view[%ot1, %oh1, %slot, %dr1_5_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_7 = vector.extract %of1_5[%e0_7] : vector<8xf32> -> f32
     %dr1_5_7_c = index.constant 94 : index
     %dr1_5_7_a = index.add %my_dim0, %dr1_5_7_c : index
     %dr1_5_7_b = index.add %dr1_5_7_a, %lane_half : index
     %dr1_5_7 = index.assume %dr1_5_7_b [range(%dr1_5_7_b, 0, 255)] : index
-    view.store %x1_5_7, %acc_view[%ot1, %oh1, %slot, %dr1_5_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_7, %acc_view[%ot1, %oh1, %slot, %dr1_5_7] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_0 = vector.extract %of1_6[%e0_0] : vector<8xf32> -> f32
     %dr1_6_0_c = index.constant 96 : index
     %dr1_6_0_a = index.add %my_dim0, %dr1_6_0_c : index
     %dr1_6_0_b = index.add %dr1_6_0_a, %lane_half : index
     %dr1_6_0 = index.assume %dr1_6_0_b [range(%dr1_6_0_b, 0, 255)] : index
-    view.store %x1_6_0, %acc_view[%ot1, %oh1, %slot, %dr1_6_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_0, %acc_view[%ot1, %oh1, %slot, %dr1_6_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_1 = vector.extract %of1_6[%e0_1] : vector<8xf32> -> f32
     %dr1_6_1_c = index.constant 98 : index
     %dr1_6_1_a = index.add %my_dim0, %dr1_6_1_c : index
     %dr1_6_1_b = index.add %dr1_6_1_a, %lane_half : index
     %dr1_6_1 = index.assume %dr1_6_1_b [range(%dr1_6_1_b, 0, 255)] : index
-    view.store %x1_6_1, %acc_view[%ot1, %oh1, %slot, %dr1_6_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_1, %acc_view[%ot1, %oh1, %slot, %dr1_6_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_2 = vector.extract %of1_6[%e0_2] : vector<8xf32> -> f32
     %dr1_6_2_c = index.constant 100 : index
     %dr1_6_2_a = index.add %my_dim0, %dr1_6_2_c : index
     %dr1_6_2_b = index.add %dr1_6_2_a, %lane_half : index
     %dr1_6_2 = index.assume %dr1_6_2_b [range(%dr1_6_2_b, 0, 255)] : index
-    view.store %x1_6_2, %acc_view[%ot1, %oh1, %slot, %dr1_6_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_2, %acc_view[%ot1, %oh1, %slot, %dr1_6_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_3 = vector.extract %of1_6[%e0_3] : vector<8xf32> -> f32
     %dr1_6_3_c = index.constant 102 : index
     %dr1_6_3_a = index.add %my_dim0, %dr1_6_3_c : index
     %dr1_6_3_b = index.add %dr1_6_3_a, %lane_half : index
     %dr1_6_3 = index.assume %dr1_6_3_b [range(%dr1_6_3_b, 0, 255)] : index
-    view.store %x1_6_3, %acc_view[%ot1, %oh1, %slot, %dr1_6_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_3, %acc_view[%ot1, %oh1, %slot, %dr1_6_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_4 = vector.extract %of1_6[%e0_4] : vector<8xf32> -> f32
     %dr1_6_4_c = index.constant 104 : index
     %dr1_6_4_a = index.add %my_dim0, %dr1_6_4_c : index
     %dr1_6_4_b = index.add %dr1_6_4_a, %lane_half : index
     %dr1_6_4 = index.assume %dr1_6_4_b [range(%dr1_6_4_b, 0, 255)] : index
-    view.store %x1_6_4, %acc_view[%ot1, %oh1, %slot, %dr1_6_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_4, %acc_view[%ot1, %oh1, %slot, %dr1_6_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_5 = vector.extract %of1_6[%e0_5] : vector<8xf32> -> f32
     %dr1_6_5_c = index.constant 106 : index
     %dr1_6_5_a = index.add %my_dim0, %dr1_6_5_c : index
     %dr1_6_5_b = index.add %dr1_6_5_a, %lane_half : index
     %dr1_6_5 = index.assume %dr1_6_5_b [range(%dr1_6_5_b, 0, 255)] : index
-    view.store %x1_6_5, %acc_view[%ot1, %oh1, %slot, %dr1_6_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_5, %acc_view[%ot1, %oh1, %slot, %dr1_6_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_6 = vector.extract %of1_6[%e0_6] : vector<8xf32> -> f32
     %dr1_6_6_c = index.constant 108 : index
     %dr1_6_6_a = index.add %my_dim0, %dr1_6_6_c : index
     %dr1_6_6_b = index.add %dr1_6_6_a, %lane_half : index
     %dr1_6_6 = index.assume %dr1_6_6_b [range(%dr1_6_6_b, 0, 255)] : index
-    view.store %x1_6_6, %acc_view[%ot1, %oh1, %slot, %dr1_6_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_6, %acc_view[%ot1, %oh1, %slot, %dr1_6_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_7 = vector.extract %of1_6[%e0_7] : vector<8xf32> -> f32
     %dr1_6_7_c = index.constant 110 : index
     %dr1_6_7_a = index.add %my_dim0, %dr1_6_7_c : index
     %dr1_6_7_b = index.add %dr1_6_7_a, %lane_half : index
     %dr1_6_7 = index.assume %dr1_6_7_b [range(%dr1_6_7_b, 0, 255)] : index
-    view.store %x1_6_7, %acc_view[%ot1, %oh1, %slot, %dr1_6_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_7, %acc_view[%ot1, %oh1, %slot, %dr1_6_7] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_0 = vector.extract %of1_7[%e0_0] : vector<8xf32> -> f32
     %dr1_7_0_c = index.constant 112 : index
     %dr1_7_0_a = index.add %my_dim0, %dr1_7_0_c : index
     %dr1_7_0_b = index.add %dr1_7_0_a, %lane_half : index
     %dr1_7_0 = index.assume %dr1_7_0_b [range(%dr1_7_0_b, 0, 255)] : index
-    view.store %x1_7_0, %acc_view[%ot1, %oh1, %slot, %dr1_7_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_0, %acc_view[%ot1, %oh1, %slot, %dr1_7_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_1 = vector.extract %of1_7[%e0_1] : vector<8xf32> -> f32
     %dr1_7_1_c = index.constant 114 : index
     %dr1_7_1_a = index.add %my_dim0, %dr1_7_1_c : index
     %dr1_7_1_b = index.add %dr1_7_1_a, %lane_half : index
     %dr1_7_1 = index.assume %dr1_7_1_b [range(%dr1_7_1_b, 0, 255)] : index
-    view.store %x1_7_1, %acc_view[%ot1, %oh1, %slot, %dr1_7_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_1, %acc_view[%ot1, %oh1, %slot, %dr1_7_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_2 = vector.extract %of1_7[%e0_2] : vector<8xf32> -> f32
     %dr1_7_2_c = index.constant 116 : index
     %dr1_7_2_a = index.add %my_dim0, %dr1_7_2_c : index
     %dr1_7_2_b = index.add %dr1_7_2_a, %lane_half : index
     %dr1_7_2 = index.assume %dr1_7_2_b [range(%dr1_7_2_b, 0, 255)] : index
-    view.store %x1_7_2, %acc_view[%ot1, %oh1, %slot, %dr1_7_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_2, %acc_view[%ot1, %oh1, %slot, %dr1_7_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_3 = vector.extract %of1_7[%e0_3] : vector<8xf32> -> f32
     %dr1_7_3_c = index.constant 118 : index
     %dr1_7_3_a = index.add %my_dim0, %dr1_7_3_c : index
     %dr1_7_3_b = index.add %dr1_7_3_a, %lane_half : index
     %dr1_7_3 = index.assume %dr1_7_3_b [range(%dr1_7_3_b, 0, 255)] : index
-    view.store %x1_7_3, %acc_view[%ot1, %oh1, %slot, %dr1_7_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_3, %acc_view[%ot1, %oh1, %slot, %dr1_7_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_4 = vector.extract %of1_7[%e0_4] : vector<8xf32> -> f32
     %dr1_7_4_c = index.constant 120 : index
     %dr1_7_4_a = index.add %my_dim0, %dr1_7_4_c : index
     %dr1_7_4_b = index.add %dr1_7_4_a, %lane_half : index
     %dr1_7_4 = index.assume %dr1_7_4_b [range(%dr1_7_4_b, 0, 255)] : index
-    view.store %x1_7_4, %acc_view[%ot1, %oh1, %slot, %dr1_7_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_4, %acc_view[%ot1, %oh1, %slot, %dr1_7_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_5 = vector.extract %of1_7[%e0_5] : vector<8xf32> -> f32
     %dr1_7_5_c = index.constant 122 : index
     %dr1_7_5_a = index.add %my_dim0, %dr1_7_5_c : index
     %dr1_7_5_b = index.add %dr1_7_5_a, %lane_half : index
     %dr1_7_5 = index.assume %dr1_7_5_b [range(%dr1_7_5_b, 0, 255)] : index
-    view.store %x1_7_5, %acc_view[%ot1, %oh1, %slot, %dr1_7_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_5, %acc_view[%ot1, %oh1, %slot, %dr1_7_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_6 = vector.extract %of1_7[%e0_6] : vector<8xf32> -> f32
     %dr1_7_6_c = index.constant 124 : index
     %dr1_7_6_a = index.add %my_dim0, %dr1_7_6_c : index
     %dr1_7_6_b = index.add %dr1_7_6_a, %lane_half : index
     %dr1_7_6 = index.assume %dr1_7_6_b [range(%dr1_7_6_b, 0, 255)] : index
-    view.store %x1_7_6, %acc_view[%ot1, %oh1, %slot, %dr1_7_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_6, %acc_view[%ot1, %oh1, %slot, %dr1_7_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_7 = vector.extract %of1_7[%e0_7] : vector<8xf32> -> f32
     %dr1_7_7_c = index.constant 126 : index
     %dr1_7_7_a = index.add %my_dim0, %dr1_7_7_c : index
     %dr1_7_7_b = index.add %dr1_7_7_a, %lane_half : index
     %dr1_7_7 = index.assume %dr1_7_7_b [range(%dr1_7_7_b, 0, 255)] : index
-    view.store %x1_7_7, %acc_view[%ot1, %oh1, %slot, %dr1_7_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_7, %acc_view[%ot1, %oh1, %slot, %dr1_7_7] : f32, view<[%tokens]x16x128x256xf32>
     %wml1_a = index.cmp eq, %dhalf, %c0 : index
     %wml1_b = index.cmp eq, %lane_half, %c0 : index
     %wml1 = scalar.andi %wml1_a, %wml1_b : i1
     scf.if %wml1 {
-      view.store %mf2_out, %ml_view[%ot1, %oh1, %slot, 0] : f32, view<[%tokens]x16x64x2xf32>
-      view.store %lf2_out, %ml_view[%ot1, %oh1, %slot, 1] : f32, view<[%tokens]x16x64x2xf32>
+      view.store %mf2_out, %ml_view[%ot1, %oh1, %slot, 0] : f32, view<[%tokens]x16x128x2xf32>
+      view.store %lf2_out, %ml_view[%ot1, %oh1, %slot, 1] : f32, view<[%tokens]x16x128x2xf32>
     }
   }
   }
@@ -68514,7 +68539,7 @@ kernel.def target(@rdna3) export("g_attention_span11") @g_attention_span11(%toke
 kernel.def target(@rdna3) export("g_attention_span11_tp") @g_attention_span11_tp(%tokens: index) {
   %c1 = index.constant 1 : index
   %ckvh = index.constant 1 : index
-  %cS = index.constant 64 : index
+  %cS = index.constant 128 : index
   %cT = index.constant 4 : index
   %cTl = index.constant 3 : index
   %tpad = index.add %tokens, %cTl : index
@@ -68531,7 +68556,7 @@ kernel.def target(@rdna3) export("g_attention_span11_tp") @g_attention_span11_tp
   %kv_shard = config.get @loom.shard : index
   %kv_head = index.assume %kv_shard [range(%kv_shard, 0, 1)] : index
   %slot_id = kernel.workgroup.id<z> : index
-  %slot = index.assume %slot_id [range(%slot_id, 0, 63)] : index
+  %slot = index.assume %slot_id [range(%slot_id, 0, 127)] : index
   %thread_id = kernel.workitem.id<x> : index
   %thread = index.assume %thread_id [range(%thread_id, 0, 63)] : index
   %wave_id = kernel.subgroup.id : index
@@ -68580,7 +68605,15 @@ kernel.def target(@rdna3) export("g_attention_span11_tp") @g_attention_span11_tp
   %cbase = index.mul %group_id, %cT : index
   %token0 = index.assume %cbase [lt(%cbase, %tokens)] : index
   %span = func.call @g_span_uniform(%info, %tokens, %token0) : (buffer, index, index) -> (i1)
-  scf.if %span {
+  %pre_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>
+  %pre_pos32 = view.load %pre_view[%token0, 1] : view<[%tokens]x4xi32> -> i32
+  %pre_pos_b = scalar.assume %pre_pos32 [range(%pre_pos32, 0, 262143)] : i32
+  %pre_pos = index.cast %pre_pos_b : i32 to index
+  %pre_vis = index.add %pre_pos, %cT : index
+  %s_span = func.call @g_split_count(%pre_vis) : (index) -> (index)
+  %slot_live = index.cmp ult, %slot, %s_span : index
+  %span_live = scalar.andi %span, %slot_live : i1
+  scf.if %span_live {
   %info_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>
   %row32 = view.load %info_view[%token0, 0] : view<[%tokens]x4xi32> -> i32
   %pos0_32 = view.load %info_view[%token0, 1] : view<[%tokens]x4xi32> -> i32
@@ -68595,10 +68628,9 @@ kernel.def target(@rdna3) export("g_attention_span11_tp") @g_attention_span11_tp
   %k_plane = index.mul %layer, %c2 : index
   %pb = index.constant 512 : offset
   %plane_stride = index.scale %pool, %pb : index, offset -> offset
-  %cSm1 = index.constant 63 : index
+  %cSm1 = index.sub %s_span, %c1 : index
   %per_pad = index.add %vis, %cSm1 : index
-  %cSc = index.constant 64 : index
-  %per = index.div %per_pad, %cSc : index
+  %per = index.div %per_pad, %s_span : index
   %start_raw = index.mul %slot, %per : index
   %start = index.min %start_raw, %vis : index
   %stop_raw = index.add %start_raw, %per : index
@@ -69039,8 +69071,8 @@ kernel.def target(@rdna3) export("g_attention_span11_tp") @g_attention_span11_tp
     scf.yield %m_new0, %l_new0, %m_new1, %l_new1, %on0_0, %on0_1, %on0_2, %on0_3, %on0_4, %on0_5, %on0_6, %on0_7, %on1_0, %on1_1, %on1_2, %on1_3, %on1_4, %on1_5, %on1_6, %on1_7 : f32, f32, f32, f32, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>, vector<8xf32>
   }
   // partials of the real columns: token token0 + c / G, head kv * G + c % G, slot, dims (this wave's half)
-  %acc_view = buffer.view %part_acc[%zero] : buffer -> view<[%tokens]x16x64x256xf32>
-  %ml_view = buffer.view %part_ml[%zero] : buffer -> view<[%tokens]x16x64x2xf32>
+  %acc_view = buffer.view %part_acc[%zero] : buffer -> view<[%tokens]x16x128x256xf32>
+  %ml_view = buffer.view %part_ml[%zero] : buffer -> view<[%tokens]x16x128x2xf32>
   scf.if %creal0 {
     %ot0_a = index.add %token0, %ctok0 : index
     %ot0 = index.assume %ot0_a [lt(%ot0_a, %tokens)] : index
@@ -69052,391 +69084,391 @@ kernel.def target(@rdna3) export("g_attention_span11_tp") @g_attention_span11_tp
     %dr0_0_0_a = index.add %my_dim0, %dr0_0_0_c : index
     %dr0_0_0_b = index.add %dr0_0_0_a, %lane_half : index
     %dr0_0_0 = index.assume %dr0_0_0_b [range(%dr0_0_0_b, 0, 255)] : index
-    view.store %x0_0_0, %acc_view[%ot0, %oh0, %slot, %dr0_0_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_0, %acc_view[%ot0, %oh0, %slot, %dr0_0_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_0_1 = vector.extract %of0_0[%e0_1] : vector<8xf32> -> f32
     %dr0_0_1_c = index.constant 2 : index
     %dr0_0_1_a = index.add %my_dim0, %dr0_0_1_c : index
     %dr0_0_1_b = index.add %dr0_0_1_a, %lane_half : index
     %dr0_0_1 = index.assume %dr0_0_1_b [range(%dr0_0_1_b, 0, 255)] : index
-    view.store %x0_0_1, %acc_view[%ot0, %oh0, %slot, %dr0_0_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_1, %acc_view[%ot0, %oh0, %slot, %dr0_0_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_0_2 = vector.extract %of0_0[%e0_2] : vector<8xf32> -> f32
     %dr0_0_2_c = index.constant 4 : index
     %dr0_0_2_a = index.add %my_dim0, %dr0_0_2_c : index
     %dr0_0_2_b = index.add %dr0_0_2_a, %lane_half : index
     %dr0_0_2 = index.assume %dr0_0_2_b [range(%dr0_0_2_b, 0, 255)] : index
-    view.store %x0_0_2, %acc_view[%ot0, %oh0, %slot, %dr0_0_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_2, %acc_view[%ot0, %oh0, %slot, %dr0_0_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_0_3 = vector.extract %of0_0[%e0_3] : vector<8xf32> -> f32
     %dr0_0_3_c = index.constant 6 : index
     %dr0_0_3_a = index.add %my_dim0, %dr0_0_3_c : index
     %dr0_0_3_b = index.add %dr0_0_3_a, %lane_half : index
     %dr0_0_3 = index.assume %dr0_0_3_b [range(%dr0_0_3_b, 0, 255)] : index
-    view.store %x0_0_3, %acc_view[%ot0, %oh0, %slot, %dr0_0_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_3, %acc_view[%ot0, %oh0, %slot, %dr0_0_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_0_4 = vector.extract %of0_0[%e0_4] : vector<8xf32> -> f32
     %dr0_0_4_c = index.constant 8 : index
     %dr0_0_4_a = index.add %my_dim0, %dr0_0_4_c : index
     %dr0_0_4_b = index.add %dr0_0_4_a, %lane_half : index
     %dr0_0_4 = index.assume %dr0_0_4_b [range(%dr0_0_4_b, 0, 255)] : index
-    view.store %x0_0_4, %acc_view[%ot0, %oh0, %slot, %dr0_0_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_4, %acc_view[%ot0, %oh0, %slot, %dr0_0_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_0_5 = vector.extract %of0_0[%e0_5] : vector<8xf32> -> f32
     %dr0_0_5_c = index.constant 10 : index
     %dr0_0_5_a = index.add %my_dim0, %dr0_0_5_c : index
     %dr0_0_5_b = index.add %dr0_0_5_a, %lane_half : index
     %dr0_0_5 = index.assume %dr0_0_5_b [range(%dr0_0_5_b, 0, 255)] : index
-    view.store %x0_0_5, %acc_view[%ot0, %oh0, %slot, %dr0_0_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_5, %acc_view[%ot0, %oh0, %slot, %dr0_0_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_0_6 = vector.extract %of0_0[%e0_6] : vector<8xf32> -> f32
     %dr0_0_6_c = index.constant 12 : index
     %dr0_0_6_a = index.add %my_dim0, %dr0_0_6_c : index
     %dr0_0_6_b = index.add %dr0_0_6_a, %lane_half : index
     %dr0_0_6 = index.assume %dr0_0_6_b [range(%dr0_0_6_b, 0, 255)] : index
-    view.store %x0_0_6, %acc_view[%ot0, %oh0, %slot, %dr0_0_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_6, %acc_view[%ot0, %oh0, %slot, %dr0_0_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_0_7 = vector.extract %of0_0[%e0_7] : vector<8xf32> -> f32
     %dr0_0_7_c = index.constant 14 : index
     %dr0_0_7_a = index.add %my_dim0, %dr0_0_7_c : index
     %dr0_0_7_b = index.add %dr0_0_7_a, %lane_half : index
     %dr0_0_7 = index.assume %dr0_0_7_b [range(%dr0_0_7_b, 0, 255)] : index
-    view.store %x0_0_7, %acc_view[%ot0, %oh0, %slot, %dr0_0_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_0_7, %acc_view[%ot0, %oh0, %slot, %dr0_0_7] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_0 = vector.extract %of0_1[%e0_0] : vector<8xf32> -> f32
     %dr0_1_0_c = index.constant 16 : index
     %dr0_1_0_a = index.add %my_dim0, %dr0_1_0_c : index
     %dr0_1_0_b = index.add %dr0_1_0_a, %lane_half : index
     %dr0_1_0 = index.assume %dr0_1_0_b [range(%dr0_1_0_b, 0, 255)] : index
-    view.store %x0_1_0, %acc_view[%ot0, %oh0, %slot, %dr0_1_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_0, %acc_view[%ot0, %oh0, %slot, %dr0_1_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_1 = vector.extract %of0_1[%e0_1] : vector<8xf32> -> f32
     %dr0_1_1_c = index.constant 18 : index
     %dr0_1_1_a = index.add %my_dim0, %dr0_1_1_c : index
     %dr0_1_1_b = index.add %dr0_1_1_a, %lane_half : index
     %dr0_1_1 = index.assume %dr0_1_1_b [range(%dr0_1_1_b, 0, 255)] : index
-    view.store %x0_1_1, %acc_view[%ot0, %oh0, %slot, %dr0_1_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_1, %acc_view[%ot0, %oh0, %slot, %dr0_1_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_2 = vector.extract %of0_1[%e0_2] : vector<8xf32> -> f32
     %dr0_1_2_c = index.constant 20 : index
     %dr0_1_2_a = index.add %my_dim0, %dr0_1_2_c : index
     %dr0_1_2_b = index.add %dr0_1_2_a, %lane_half : index
     %dr0_1_2 = index.assume %dr0_1_2_b [range(%dr0_1_2_b, 0, 255)] : index
-    view.store %x0_1_2, %acc_view[%ot0, %oh0, %slot, %dr0_1_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_2, %acc_view[%ot0, %oh0, %slot, %dr0_1_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_3 = vector.extract %of0_1[%e0_3] : vector<8xf32> -> f32
     %dr0_1_3_c = index.constant 22 : index
     %dr0_1_3_a = index.add %my_dim0, %dr0_1_3_c : index
     %dr0_1_3_b = index.add %dr0_1_3_a, %lane_half : index
     %dr0_1_3 = index.assume %dr0_1_3_b [range(%dr0_1_3_b, 0, 255)] : index
-    view.store %x0_1_3, %acc_view[%ot0, %oh0, %slot, %dr0_1_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_3, %acc_view[%ot0, %oh0, %slot, %dr0_1_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_4 = vector.extract %of0_1[%e0_4] : vector<8xf32> -> f32
     %dr0_1_4_c = index.constant 24 : index
     %dr0_1_4_a = index.add %my_dim0, %dr0_1_4_c : index
     %dr0_1_4_b = index.add %dr0_1_4_a, %lane_half : index
     %dr0_1_4 = index.assume %dr0_1_4_b [range(%dr0_1_4_b, 0, 255)] : index
-    view.store %x0_1_4, %acc_view[%ot0, %oh0, %slot, %dr0_1_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_4, %acc_view[%ot0, %oh0, %slot, %dr0_1_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_5 = vector.extract %of0_1[%e0_5] : vector<8xf32> -> f32
     %dr0_1_5_c = index.constant 26 : index
     %dr0_1_5_a = index.add %my_dim0, %dr0_1_5_c : index
     %dr0_1_5_b = index.add %dr0_1_5_a, %lane_half : index
     %dr0_1_5 = index.assume %dr0_1_5_b [range(%dr0_1_5_b, 0, 255)] : index
-    view.store %x0_1_5, %acc_view[%ot0, %oh0, %slot, %dr0_1_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_5, %acc_view[%ot0, %oh0, %slot, %dr0_1_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_6 = vector.extract %of0_1[%e0_6] : vector<8xf32> -> f32
     %dr0_1_6_c = index.constant 28 : index
     %dr0_1_6_a = index.add %my_dim0, %dr0_1_6_c : index
     %dr0_1_6_b = index.add %dr0_1_6_a, %lane_half : index
     %dr0_1_6 = index.assume %dr0_1_6_b [range(%dr0_1_6_b, 0, 255)] : index
-    view.store %x0_1_6, %acc_view[%ot0, %oh0, %slot, %dr0_1_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_6, %acc_view[%ot0, %oh0, %slot, %dr0_1_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_1_7 = vector.extract %of0_1[%e0_7] : vector<8xf32> -> f32
     %dr0_1_7_c = index.constant 30 : index
     %dr0_1_7_a = index.add %my_dim0, %dr0_1_7_c : index
     %dr0_1_7_b = index.add %dr0_1_7_a, %lane_half : index
     %dr0_1_7 = index.assume %dr0_1_7_b [range(%dr0_1_7_b, 0, 255)] : index
-    view.store %x0_1_7, %acc_view[%ot0, %oh0, %slot, %dr0_1_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_1_7, %acc_view[%ot0, %oh0, %slot, %dr0_1_7] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_0 = vector.extract %of0_2[%e0_0] : vector<8xf32> -> f32
     %dr0_2_0_c = index.constant 32 : index
     %dr0_2_0_a = index.add %my_dim0, %dr0_2_0_c : index
     %dr0_2_0_b = index.add %dr0_2_0_a, %lane_half : index
     %dr0_2_0 = index.assume %dr0_2_0_b [range(%dr0_2_0_b, 0, 255)] : index
-    view.store %x0_2_0, %acc_view[%ot0, %oh0, %slot, %dr0_2_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_0, %acc_view[%ot0, %oh0, %slot, %dr0_2_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_1 = vector.extract %of0_2[%e0_1] : vector<8xf32> -> f32
     %dr0_2_1_c = index.constant 34 : index
     %dr0_2_1_a = index.add %my_dim0, %dr0_2_1_c : index
     %dr0_2_1_b = index.add %dr0_2_1_a, %lane_half : index
     %dr0_2_1 = index.assume %dr0_2_1_b [range(%dr0_2_1_b, 0, 255)] : index
-    view.store %x0_2_1, %acc_view[%ot0, %oh0, %slot, %dr0_2_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_1, %acc_view[%ot0, %oh0, %slot, %dr0_2_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_2 = vector.extract %of0_2[%e0_2] : vector<8xf32> -> f32
     %dr0_2_2_c = index.constant 36 : index
     %dr0_2_2_a = index.add %my_dim0, %dr0_2_2_c : index
     %dr0_2_2_b = index.add %dr0_2_2_a, %lane_half : index
     %dr0_2_2 = index.assume %dr0_2_2_b [range(%dr0_2_2_b, 0, 255)] : index
-    view.store %x0_2_2, %acc_view[%ot0, %oh0, %slot, %dr0_2_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_2, %acc_view[%ot0, %oh0, %slot, %dr0_2_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_3 = vector.extract %of0_2[%e0_3] : vector<8xf32> -> f32
     %dr0_2_3_c = index.constant 38 : index
     %dr0_2_3_a = index.add %my_dim0, %dr0_2_3_c : index
     %dr0_2_3_b = index.add %dr0_2_3_a, %lane_half : index
     %dr0_2_3 = index.assume %dr0_2_3_b [range(%dr0_2_3_b, 0, 255)] : index
-    view.store %x0_2_3, %acc_view[%ot0, %oh0, %slot, %dr0_2_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_3, %acc_view[%ot0, %oh0, %slot, %dr0_2_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_4 = vector.extract %of0_2[%e0_4] : vector<8xf32> -> f32
     %dr0_2_4_c = index.constant 40 : index
     %dr0_2_4_a = index.add %my_dim0, %dr0_2_4_c : index
     %dr0_2_4_b = index.add %dr0_2_4_a, %lane_half : index
     %dr0_2_4 = index.assume %dr0_2_4_b [range(%dr0_2_4_b, 0, 255)] : index
-    view.store %x0_2_4, %acc_view[%ot0, %oh0, %slot, %dr0_2_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_4, %acc_view[%ot0, %oh0, %slot, %dr0_2_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_5 = vector.extract %of0_2[%e0_5] : vector<8xf32> -> f32
     %dr0_2_5_c = index.constant 42 : index
     %dr0_2_5_a = index.add %my_dim0, %dr0_2_5_c : index
     %dr0_2_5_b = index.add %dr0_2_5_a, %lane_half : index
     %dr0_2_5 = index.assume %dr0_2_5_b [range(%dr0_2_5_b, 0, 255)] : index
-    view.store %x0_2_5, %acc_view[%ot0, %oh0, %slot, %dr0_2_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_5, %acc_view[%ot0, %oh0, %slot, %dr0_2_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_6 = vector.extract %of0_2[%e0_6] : vector<8xf32> -> f32
     %dr0_2_6_c = index.constant 44 : index
     %dr0_2_6_a = index.add %my_dim0, %dr0_2_6_c : index
     %dr0_2_6_b = index.add %dr0_2_6_a, %lane_half : index
     %dr0_2_6 = index.assume %dr0_2_6_b [range(%dr0_2_6_b, 0, 255)] : index
-    view.store %x0_2_6, %acc_view[%ot0, %oh0, %slot, %dr0_2_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_6, %acc_view[%ot0, %oh0, %slot, %dr0_2_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_2_7 = vector.extract %of0_2[%e0_7] : vector<8xf32> -> f32
     %dr0_2_7_c = index.constant 46 : index
     %dr0_2_7_a = index.add %my_dim0, %dr0_2_7_c : index
     %dr0_2_7_b = index.add %dr0_2_7_a, %lane_half : index
     %dr0_2_7 = index.assume %dr0_2_7_b [range(%dr0_2_7_b, 0, 255)] : index
-    view.store %x0_2_7, %acc_view[%ot0, %oh0, %slot, %dr0_2_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_2_7, %acc_view[%ot0, %oh0, %slot, %dr0_2_7] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_0 = vector.extract %of0_3[%e0_0] : vector<8xf32> -> f32
     %dr0_3_0_c = index.constant 48 : index
     %dr0_3_0_a = index.add %my_dim0, %dr0_3_0_c : index
     %dr0_3_0_b = index.add %dr0_3_0_a, %lane_half : index
     %dr0_3_0 = index.assume %dr0_3_0_b [range(%dr0_3_0_b, 0, 255)] : index
-    view.store %x0_3_0, %acc_view[%ot0, %oh0, %slot, %dr0_3_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_0, %acc_view[%ot0, %oh0, %slot, %dr0_3_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_1 = vector.extract %of0_3[%e0_1] : vector<8xf32> -> f32
     %dr0_3_1_c = index.constant 50 : index
     %dr0_3_1_a = index.add %my_dim0, %dr0_3_1_c : index
     %dr0_3_1_b = index.add %dr0_3_1_a, %lane_half : index
     %dr0_3_1 = index.assume %dr0_3_1_b [range(%dr0_3_1_b, 0, 255)] : index
-    view.store %x0_3_1, %acc_view[%ot0, %oh0, %slot, %dr0_3_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_1, %acc_view[%ot0, %oh0, %slot, %dr0_3_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_2 = vector.extract %of0_3[%e0_2] : vector<8xf32> -> f32
     %dr0_3_2_c = index.constant 52 : index
     %dr0_3_2_a = index.add %my_dim0, %dr0_3_2_c : index
     %dr0_3_2_b = index.add %dr0_3_2_a, %lane_half : index
     %dr0_3_2 = index.assume %dr0_3_2_b [range(%dr0_3_2_b, 0, 255)] : index
-    view.store %x0_3_2, %acc_view[%ot0, %oh0, %slot, %dr0_3_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_2, %acc_view[%ot0, %oh0, %slot, %dr0_3_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_3 = vector.extract %of0_3[%e0_3] : vector<8xf32> -> f32
     %dr0_3_3_c = index.constant 54 : index
     %dr0_3_3_a = index.add %my_dim0, %dr0_3_3_c : index
     %dr0_3_3_b = index.add %dr0_3_3_a, %lane_half : index
     %dr0_3_3 = index.assume %dr0_3_3_b [range(%dr0_3_3_b, 0, 255)] : index
-    view.store %x0_3_3, %acc_view[%ot0, %oh0, %slot, %dr0_3_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_3, %acc_view[%ot0, %oh0, %slot, %dr0_3_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_4 = vector.extract %of0_3[%e0_4] : vector<8xf32> -> f32
     %dr0_3_4_c = index.constant 56 : index
     %dr0_3_4_a = index.add %my_dim0, %dr0_3_4_c : index
     %dr0_3_4_b = index.add %dr0_3_4_a, %lane_half : index
     %dr0_3_4 = index.assume %dr0_3_4_b [range(%dr0_3_4_b, 0, 255)] : index
-    view.store %x0_3_4, %acc_view[%ot0, %oh0, %slot, %dr0_3_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_4, %acc_view[%ot0, %oh0, %slot, %dr0_3_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_5 = vector.extract %of0_3[%e0_5] : vector<8xf32> -> f32
     %dr0_3_5_c = index.constant 58 : index
     %dr0_3_5_a = index.add %my_dim0, %dr0_3_5_c : index
     %dr0_3_5_b = index.add %dr0_3_5_a, %lane_half : index
     %dr0_3_5 = index.assume %dr0_3_5_b [range(%dr0_3_5_b, 0, 255)] : index
-    view.store %x0_3_5, %acc_view[%ot0, %oh0, %slot, %dr0_3_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_5, %acc_view[%ot0, %oh0, %slot, %dr0_3_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_6 = vector.extract %of0_3[%e0_6] : vector<8xf32> -> f32
     %dr0_3_6_c = index.constant 60 : index
     %dr0_3_6_a = index.add %my_dim0, %dr0_3_6_c : index
     %dr0_3_6_b = index.add %dr0_3_6_a, %lane_half : index
     %dr0_3_6 = index.assume %dr0_3_6_b [range(%dr0_3_6_b, 0, 255)] : index
-    view.store %x0_3_6, %acc_view[%ot0, %oh0, %slot, %dr0_3_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_6, %acc_view[%ot0, %oh0, %slot, %dr0_3_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_3_7 = vector.extract %of0_3[%e0_7] : vector<8xf32> -> f32
     %dr0_3_7_c = index.constant 62 : index
     %dr0_3_7_a = index.add %my_dim0, %dr0_3_7_c : index
     %dr0_3_7_b = index.add %dr0_3_7_a, %lane_half : index
     %dr0_3_7 = index.assume %dr0_3_7_b [range(%dr0_3_7_b, 0, 255)] : index
-    view.store %x0_3_7, %acc_view[%ot0, %oh0, %slot, %dr0_3_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_3_7, %acc_view[%ot0, %oh0, %slot, %dr0_3_7] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_0 = vector.extract %of0_4[%e0_0] : vector<8xf32> -> f32
     %dr0_4_0_c = index.constant 64 : index
     %dr0_4_0_a = index.add %my_dim0, %dr0_4_0_c : index
     %dr0_4_0_b = index.add %dr0_4_0_a, %lane_half : index
     %dr0_4_0 = index.assume %dr0_4_0_b [range(%dr0_4_0_b, 0, 255)] : index
-    view.store %x0_4_0, %acc_view[%ot0, %oh0, %slot, %dr0_4_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_0, %acc_view[%ot0, %oh0, %slot, %dr0_4_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_1 = vector.extract %of0_4[%e0_1] : vector<8xf32> -> f32
     %dr0_4_1_c = index.constant 66 : index
     %dr0_4_1_a = index.add %my_dim0, %dr0_4_1_c : index
     %dr0_4_1_b = index.add %dr0_4_1_a, %lane_half : index
     %dr0_4_1 = index.assume %dr0_4_1_b [range(%dr0_4_1_b, 0, 255)] : index
-    view.store %x0_4_1, %acc_view[%ot0, %oh0, %slot, %dr0_4_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_1, %acc_view[%ot0, %oh0, %slot, %dr0_4_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_2 = vector.extract %of0_4[%e0_2] : vector<8xf32> -> f32
     %dr0_4_2_c = index.constant 68 : index
     %dr0_4_2_a = index.add %my_dim0, %dr0_4_2_c : index
     %dr0_4_2_b = index.add %dr0_4_2_a, %lane_half : index
     %dr0_4_2 = index.assume %dr0_4_2_b [range(%dr0_4_2_b, 0, 255)] : index
-    view.store %x0_4_2, %acc_view[%ot0, %oh0, %slot, %dr0_4_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_2, %acc_view[%ot0, %oh0, %slot, %dr0_4_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_3 = vector.extract %of0_4[%e0_3] : vector<8xf32> -> f32
     %dr0_4_3_c = index.constant 70 : index
     %dr0_4_3_a = index.add %my_dim0, %dr0_4_3_c : index
     %dr0_4_3_b = index.add %dr0_4_3_a, %lane_half : index
     %dr0_4_3 = index.assume %dr0_4_3_b [range(%dr0_4_3_b, 0, 255)] : index
-    view.store %x0_4_3, %acc_view[%ot0, %oh0, %slot, %dr0_4_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_3, %acc_view[%ot0, %oh0, %slot, %dr0_4_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_4 = vector.extract %of0_4[%e0_4] : vector<8xf32> -> f32
     %dr0_4_4_c = index.constant 72 : index
     %dr0_4_4_a = index.add %my_dim0, %dr0_4_4_c : index
     %dr0_4_4_b = index.add %dr0_4_4_a, %lane_half : index
     %dr0_4_4 = index.assume %dr0_4_4_b [range(%dr0_4_4_b, 0, 255)] : index
-    view.store %x0_4_4, %acc_view[%ot0, %oh0, %slot, %dr0_4_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_4, %acc_view[%ot0, %oh0, %slot, %dr0_4_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_5 = vector.extract %of0_4[%e0_5] : vector<8xf32> -> f32
     %dr0_4_5_c = index.constant 74 : index
     %dr0_4_5_a = index.add %my_dim0, %dr0_4_5_c : index
     %dr0_4_5_b = index.add %dr0_4_5_a, %lane_half : index
     %dr0_4_5 = index.assume %dr0_4_5_b [range(%dr0_4_5_b, 0, 255)] : index
-    view.store %x0_4_5, %acc_view[%ot0, %oh0, %slot, %dr0_4_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_5, %acc_view[%ot0, %oh0, %slot, %dr0_4_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_6 = vector.extract %of0_4[%e0_6] : vector<8xf32> -> f32
     %dr0_4_6_c = index.constant 76 : index
     %dr0_4_6_a = index.add %my_dim0, %dr0_4_6_c : index
     %dr0_4_6_b = index.add %dr0_4_6_a, %lane_half : index
     %dr0_4_6 = index.assume %dr0_4_6_b [range(%dr0_4_6_b, 0, 255)] : index
-    view.store %x0_4_6, %acc_view[%ot0, %oh0, %slot, %dr0_4_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_6, %acc_view[%ot0, %oh0, %slot, %dr0_4_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_4_7 = vector.extract %of0_4[%e0_7] : vector<8xf32> -> f32
     %dr0_4_7_c = index.constant 78 : index
     %dr0_4_7_a = index.add %my_dim0, %dr0_4_7_c : index
     %dr0_4_7_b = index.add %dr0_4_7_a, %lane_half : index
     %dr0_4_7 = index.assume %dr0_4_7_b [range(%dr0_4_7_b, 0, 255)] : index
-    view.store %x0_4_7, %acc_view[%ot0, %oh0, %slot, %dr0_4_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_4_7, %acc_view[%ot0, %oh0, %slot, %dr0_4_7] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_0 = vector.extract %of0_5[%e0_0] : vector<8xf32> -> f32
     %dr0_5_0_c = index.constant 80 : index
     %dr0_5_0_a = index.add %my_dim0, %dr0_5_0_c : index
     %dr0_5_0_b = index.add %dr0_5_0_a, %lane_half : index
     %dr0_5_0 = index.assume %dr0_5_0_b [range(%dr0_5_0_b, 0, 255)] : index
-    view.store %x0_5_0, %acc_view[%ot0, %oh0, %slot, %dr0_5_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_0, %acc_view[%ot0, %oh0, %slot, %dr0_5_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_1 = vector.extract %of0_5[%e0_1] : vector<8xf32> -> f32
     %dr0_5_1_c = index.constant 82 : index
     %dr0_5_1_a = index.add %my_dim0, %dr0_5_1_c : index
     %dr0_5_1_b = index.add %dr0_5_1_a, %lane_half : index
     %dr0_5_1 = index.assume %dr0_5_1_b [range(%dr0_5_1_b, 0, 255)] : index
-    view.store %x0_5_1, %acc_view[%ot0, %oh0, %slot, %dr0_5_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_1, %acc_view[%ot0, %oh0, %slot, %dr0_5_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_2 = vector.extract %of0_5[%e0_2] : vector<8xf32> -> f32
     %dr0_5_2_c = index.constant 84 : index
     %dr0_5_2_a = index.add %my_dim0, %dr0_5_2_c : index
     %dr0_5_2_b = index.add %dr0_5_2_a, %lane_half : index
     %dr0_5_2 = index.assume %dr0_5_2_b [range(%dr0_5_2_b, 0, 255)] : index
-    view.store %x0_5_2, %acc_view[%ot0, %oh0, %slot, %dr0_5_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_2, %acc_view[%ot0, %oh0, %slot, %dr0_5_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_3 = vector.extract %of0_5[%e0_3] : vector<8xf32> -> f32
     %dr0_5_3_c = index.constant 86 : index
     %dr0_5_3_a = index.add %my_dim0, %dr0_5_3_c : index
     %dr0_5_3_b = index.add %dr0_5_3_a, %lane_half : index
     %dr0_5_3 = index.assume %dr0_5_3_b [range(%dr0_5_3_b, 0, 255)] : index
-    view.store %x0_5_3, %acc_view[%ot0, %oh0, %slot, %dr0_5_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_3, %acc_view[%ot0, %oh0, %slot, %dr0_5_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_4 = vector.extract %of0_5[%e0_4] : vector<8xf32> -> f32
     %dr0_5_4_c = index.constant 88 : index
     %dr0_5_4_a = index.add %my_dim0, %dr0_5_4_c : index
     %dr0_5_4_b = index.add %dr0_5_4_a, %lane_half : index
     %dr0_5_4 = index.assume %dr0_5_4_b [range(%dr0_5_4_b, 0, 255)] : index
-    view.store %x0_5_4, %acc_view[%ot0, %oh0, %slot, %dr0_5_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_4, %acc_view[%ot0, %oh0, %slot, %dr0_5_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_5 = vector.extract %of0_5[%e0_5] : vector<8xf32> -> f32
     %dr0_5_5_c = index.constant 90 : index
     %dr0_5_5_a = index.add %my_dim0, %dr0_5_5_c : index
     %dr0_5_5_b = index.add %dr0_5_5_a, %lane_half : index
     %dr0_5_5 = index.assume %dr0_5_5_b [range(%dr0_5_5_b, 0, 255)] : index
-    view.store %x0_5_5, %acc_view[%ot0, %oh0, %slot, %dr0_5_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_5, %acc_view[%ot0, %oh0, %slot, %dr0_5_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_6 = vector.extract %of0_5[%e0_6] : vector<8xf32> -> f32
     %dr0_5_6_c = index.constant 92 : index
     %dr0_5_6_a = index.add %my_dim0, %dr0_5_6_c : index
     %dr0_5_6_b = index.add %dr0_5_6_a, %lane_half : index
     %dr0_5_6 = index.assume %dr0_5_6_b [range(%dr0_5_6_b, 0, 255)] : index
-    view.store %x0_5_6, %acc_view[%ot0, %oh0, %slot, %dr0_5_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_6, %acc_view[%ot0, %oh0, %slot, %dr0_5_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_5_7 = vector.extract %of0_5[%e0_7] : vector<8xf32> -> f32
     %dr0_5_7_c = index.constant 94 : index
     %dr0_5_7_a = index.add %my_dim0, %dr0_5_7_c : index
     %dr0_5_7_b = index.add %dr0_5_7_a, %lane_half : index
     %dr0_5_7 = index.assume %dr0_5_7_b [range(%dr0_5_7_b, 0, 255)] : index
-    view.store %x0_5_7, %acc_view[%ot0, %oh0, %slot, %dr0_5_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_5_7, %acc_view[%ot0, %oh0, %slot, %dr0_5_7] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_0 = vector.extract %of0_6[%e0_0] : vector<8xf32> -> f32
     %dr0_6_0_c = index.constant 96 : index
     %dr0_6_0_a = index.add %my_dim0, %dr0_6_0_c : index
     %dr0_6_0_b = index.add %dr0_6_0_a, %lane_half : index
     %dr0_6_0 = index.assume %dr0_6_0_b [range(%dr0_6_0_b, 0, 255)] : index
-    view.store %x0_6_0, %acc_view[%ot0, %oh0, %slot, %dr0_6_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_0, %acc_view[%ot0, %oh0, %slot, %dr0_6_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_1 = vector.extract %of0_6[%e0_1] : vector<8xf32> -> f32
     %dr0_6_1_c = index.constant 98 : index
     %dr0_6_1_a = index.add %my_dim0, %dr0_6_1_c : index
     %dr0_6_1_b = index.add %dr0_6_1_a, %lane_half : index
     %dr0_6_1 = index.assume %dr0_6_1_b [range(%dr0_6_1_b, 0, 255)] : index
-    view.store %x0_6_1, %acc_view[%ot0, %oh0, %slot, %dr0_6_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_1, %acc_view[%ot0, %oh0, %slot, %dr0_6_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_2 = vector.extract %of0_6[%e0_2] : vector<8xf32> -> f32
     %dr0_6_2_c = index.constant 100 : index
     %dr0_6_2_a = index.add %my_dim0, %dr0_6_2_c : index
     %dr0_6_2_b = index.add %dr0_6_2_a, %lane_half : index
     %dr0_6_2 = index.assume %dr0_6_2_b [range(%dr0_6_2_b, 0, 255)] : index
-    view.store %x0_6_2, %acc_view[%ot0, %oh0, %slot, %dr0_6_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_2, %acc_view[%ot0, %oh0, %slot, %dr0_6_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_3 = vector.extract %of0_6[%e0_3] : vector<8xf32> -> f32
     %dr0_6_3_c = index.constant 102 : index
     %dr0_6_3_a = index.add %my_dim0, %dr0_6_3_c : index
     %dr0_6_3_b = index.add %dr0_6_3_a, %lane_half : index
     %dr0_6_3 = index.assume %dr0_6_3_b [range(%dr0_6_3_b, 0, 255)] : index
-    view.store %x0_6_3, %acc_view[%ot0, %oh0, %slot, %dr0_6_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_3, %acc_view[%ot0, %oh0, %slot, %dr0_6_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_4 = vector.extract %of0_6[%e0_4] : vector<8xf32> -> f32
     %dr0_6_4_c = index.constant 104 : index
     %dr0_6_4_a = index.add %my_dim0, %dr0_6_4_c : index
     %dr0_6_4_b = index.add %dr0_6_4_a, %lane_half : index
     %dr0_6_4 = index.assume %dr0_6_4_b [range(%dr0_6_4_b, 0, 255)] : index
-    view.store %x0_6_4, %acc_view[%ot0, %oh0, %slot, %dr0_6_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_4, %acc_view[%ot0, %oh0, %slot, %dr0_6_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_5 = vector.extract %of0_6[%e0_5] : vector<8xf32> -> f32
     %dr0_6_5_c = index.constant 106 : index
     %dr0_6_5_a = index.add %my_dim0, %dr0_6_5_c : index
     %dr0_6_5_b = index.add %dr0_6_5_a, %lane_half : index
     %dr0_6_5 = index.assume %dr0_6_5_b [range(%dr0_6_5_b, 0, 255)] : index
-    view.store %x0_6_5, %acc_view[%ot0, %oh0, %slot, %dr0_6_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_5, %acc_view[%ot0, %oh0, %slot, %dr0_6_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_6 = vector.extract %of0_6[%e0_6] : vector<8xf32> -> f32
     %dr0_6_6_c = index.constant 108 : index
     %dr0_6_6_a = index.add %my_dim0, %dr0_6_6_c : index
     %dr0_6_6_b = index.add %dr0_6_6_a, %lane_half : index
     %dr0_6_6 = index.assume %dr0_6_6_b [range(%dr0_6_6_b, 0, 255)] : index
-    view.store %x0_6_6, %acc_view[%ot0, %oh0, %slot, %dr0_6_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_6, %acc_view[%ot0, %oh0, %slot, %dr0_6_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_6_7 = vector.extract %of0_6[%e0_7] : vector<8xf32> -> f32
     %dr0_6_7_c = index.constant 110 : index
     %dr0_6_7_a = index.add %my_dim0, %dr0_6_7_c : index
     %dr0_6_7_b = index.add %dr0_6_7_a, %lane_half : index
     %dr0_6_7 = index.assume %dr0_6_7_b [range(%dr0_6_7_b, 0, 255)] : index
-    view.store %x0_6_7, %acc_view[%ot0, %oh0, %slot, %dr0_6_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_6_7, %acc_view[%ot0, %oh0, %slot, %dr0_6_7] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_0 = vector.extract %of0_7[%e0_0] : vector<8xf32> -> f32
     %dr0_7_0_c = index.constant 112 : index
     %dr0_7_0_a = index.add %my_dim0, %dr0_7_0_c : index
     %dr0_7_0_b = index.add %dr0_7_0_a, %lane_half : index
     %dr0_7_0 = index.assume %dr0_7_0_b [range(%dr0_7_0_b, 0, 255)] : index
-    view.store %x0_7_0, %acc_view[%ot0, %oh0, %slot, %dr0_7_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_0, %acc_view[%ot0, %oh0, %slot, %dr0_7_0] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_1 = vector.extract %of0_7[%e0_1] : vector<8xf32> -> f32
     %dr0_7_1_c = index.constant 114 : index
     %dr0_7_1_a = index.add %my_dim0, %dr0_7_1_c : index
     %dr0_7_1_b = index.add %dr0_7_1_a, %lane_half : index
     %dr0_7_1 = index.assume %dr0_7_1_b [range(%dr0_7_1_b, 0, 255)] : index
-    view.store %x0_7_1, %acc_view[%ot0, %oh0, %slot, %dr0_7_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_1, %acc_view[%ot0, %oh0, %slot, %dr0_7_1] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_2 = vector.extract %of0_7[%e0_2] : vector<8xf32> -> f32
     %dr0_7_2_c = index.constant 116 : index
     %dr0_7_2_a = index.add %my_dim0, %dr0_7_2_c : index
     %dr0_7_2_b = index.add %dr0_7_2_a, %lane_half : index
     %dr0_7_2 = index.assume %dr0_7_2_b [range(%dr0_7_2_b, 0, 255)] : index
-    view.store %x0_7_2, %acc_view[%ot0, %oh0, %slot, %dr0_7_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_2, %acc_view[%ot0, %oh0, %slot, %dr0_7_2] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_3 = vector.extract %of0_7[%e0_3] : vector<8xf32> -> f32
     %dr0_7_3_c = index.constant 118 : index
     %dr0_7_3_a = index.add %my_dim0, %dr0_7_3_c : index
     %dr0_7_3_b = index.add %dr0_7_3_a, %lane_half : index
     %dr0_7_3 = index.assume %dr0_7_3_b [range(%dr0_7_3_b, 0, 255)] : index
-    view.store %x0_7_3, %acc_view[%ot0, %oh0, %slot, %dr0_7_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_3, %acc_view[%ot0, %oh0, %slot, %dr0_7_3] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_4 = vector.extract %of0_7[%e0_4] : vector<8xf32> -> f32
     %dr0_7_4_c = index.constant 120 : index
     %dr0_7_4_a = index.add %my_dim0, %dr0_7_4_c : index
     %dr0_7_4_b = index.add %dr0_7_4_a, %lane_half : index
     %dr0_7_4 = index.assume %dr0_7_4_b [range(%dr0_7_4_b, 0, 255)] : index
-    view.store %x0_7_4, %acc_view[%ot0, %oh0, %slot, %dr0_7_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_4, %acc_view[%ot0, %oh0, %slot, %dr0_7_4] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_5 = vector.extract %of0_7[%e0_5] : vector<8xf32> -> f32
     %dr0_7_5_c = index.constant 122 : index
     %dr0_7_5_a = index.add %my_dim0, %dr0_7_5_c : index
     %dr0_7_5_b = index.add %dr0_7_5_a, %lane_half : index
     %dr0_7_5 = index.assume %dr0_7_5_b [range(%dr0_7_5_b, 0, 255)] : index
-    view.store %x0_7_5, %acc_view[%ot0, %oh0, %slot, %dr0_7_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_5, %acc_view[%ot0, %oh0, %slot, %dr0_7_5] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_6 = vector.extract %of0_7[%e0_6] : vector<8xf32> -> f32
     %dr0_7_6_c = index.constant 124 : index
     %dr0_7_6_a = index.add %my_dim0, %dr0_7_6_c : index
     %dr0_7_6_b = index.add %dr0_7_6_a, %lane_half : index
     %dr0_7_6 = index.assume %dr0_7_6_b [range(%dr0_7_6_b, 0, 255)] : index
-    view.store %x0_7_6, %acc_view[%ot0, %oh0, %slot, %dr0_7_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_6, %acc_view[%ot0, %oh0, %slot, %dr0_7_6] : f32, view<[%tokens]x16x128x256xf32>
     %x0_7_7 = vector.extract %of0_7[%e0_7] : vector<8xf32> -> f32
     %dr0_7_7_c = index.constant 126 : index
     %dr0_7_7_a = index.add %my_dim0, %dr0_7_7_c : index
     %dr0_7_7_b = index.add %dr0_7_7_a, %lane_half : index
     %dr0_7_7 = index.assume %dr0_7_7_b [range(%dr0_7_7_b, 0, 255)] : index
-    view.store %x0_7_7, %acc_view[%ot0, %oh0, %slot, %dr0_7_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x0_7_7, %acc_view[%ot0, %oh0, %slot, %dr0_7_7] : f32, view<[%tokens]x16x128x256xf32>
     %wml0_a = index.cmp eq, %dhalf, %c0 : index
     %wml0_b = index.cmp eq, %lane_half, %c0 : index
     %wml0 = scalar.andi %wml0_a, %wml0_b : i1
     scf.if %wml0 {
-      view.store %mf_out, %ml_view[%ot0, %oh0, %slot, 0] : f32, view<[%tokens]x16x64x2xf32>
-      view.store %lf_out, %ml_view[%ot0, %oh0, %slot, 1] : f32, view<[%tokens]x16x64x2xf32>
+      view.store %mf_out, %ml_view[%ot0, %oh0, %slot, 0] : f32, view<[%tokens]x16x128x2xf32>
+      view.store %lf_out, %ml_view[%ot0, %oh0, %slot, 1] : f32, view<[%tokens]x16x128x2xf32>
     }
   }
   scf.if %creal1 {
@@ -69450,391 +69482,391 @@ kernel.def target(@rdna3) export("g_attention_span11_tp") @g_attention_span11_tp
     %dr1_0_0_a = index.add %my_dim0, %dr1_0_0_c : index
     %dr1_0_0_b = index.add %dr1_0_0_a, %lane_half : index
     %dr1_0_0 = index.assume %dr1_0_0_b [range(%dr1_0_0_b, 0, 255)] : index
-    view.store %x1_0_0, %acc_view[%ot1, %oh1, %slot, %dr1_0_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_0, %acc_view[%ot1, %oh1, %slot, %dr1_0_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_0_1 = vector.extract %of1_0[%e0_1] : vector<8xf32> -> f32
     %dr1_0_1_c = index.constant 2 : index
     %dr1_0_1_a = index.add %my_dim0, %dr1_0_1_c : index
     %dr1_0_1_b = index.add %dr1_0_1_a, %lane_half : index
     %dr1_0_1 = index.assume %dr1_0_1_b [range(%dr1_0_1_b, 0, 255)] : index
-    view.store %x1_0_1, %acc_view[%ot1, %oh1, %slot, %dr1_0_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_1, %acc_view[%ot1, %oh1, %slot, %dr1_0_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_0_2 = vector.extract %of1_0[%e0_2] : vector<8xf32> -> f32
     %dr1_0_2_c = index.constant 4 : index
     %dr1_0_2_a = index.add %my_dim0, %dr1_0_2_c : index
     %dr1_0_2_b = index.add %dr1_0_2_a, %lane_half : index
     %dr1_0_2 = index.assume %dr1_0_2_b [range(%dr1_0_2_b, 0, 255)] : index
-    view.store %x1_0_2, %acc_view[%ot1, %oh1, %slot, %dr1_0_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_2, %acc_view[%ot1, %oh1, %slot, %dr1_0_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_0_3 = vector.extract %of1_0[%e0_3] : vector<8xf32> -> f32
     %dr1_0_3_c = index.constant 6 : index
     %dr1_0_3_a = index.add %my_dim0, %dr1_0_3_c : index
     %dr1_0_3_b = index.add %dr1_0_3_a, %lane_half : index
     %dr1_0_3 = index.assume %dr1_0_3_b [range(%dr1_0_3_b, 0, 255)] : index
-    view.store %x1_0_3, %acc_view[%ot1, %oh1, %slot, %dr1_0_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_3, %acc_view[%ot1, %oh1, %slot, %dr1_0_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_0_4 = vector.extract %of1_0[%e0_4] : vector<8xf32> -> f32
     %dr1_0_4_c = index.constant 8 : index
     %dr1_0_4_a = index.add %my_dim0, %dr1_0_4_c : index
     %dr1_0_4_b = index.add %dr1_0_4_a, %lane_half : index
     %dr1_0_4 = index.assume %dr1_0_4_b [range(%dr1_0_4_b, 0, 255)] : index
-    view.store %x1_0_4, %acc_view[%ot1, %oh1, %slot, %dr1_0_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_4, %acc_view[%ot1, %oh1, %slot, %dr1_0_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_0_5 = vector.extract %of1_0[%e0_5] : vector<8xf32> -> f32
     %dr1_0_5_c = index.constant 10 : index
     %dr1_0_5_a = index.add %my_dim0, %dr1_0_5_c : index
     %dr1_0_5_b = index.add %dr1_0_5_a, %lane_half : index
     %dr1_0_5 = index.assume %dr1_0_5_b [range(%dr1_0_5_b, 0, 255)] : index
-    view.store %x1_0_5, %acc_view[%ot1, %oh1, %slot, %dr1_0_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_5, %acc_view[%ot1, %oh1, %slot, %dr1_0_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_0_6 = vector.extract %of1_0[%e0_6] : vector<8xf32> -> f32
     %dr1_0_6_c = index.constant 12 : index
     %dr1_0_6_a = index.add %my_dim0, %dr1_0_6_c : index
     %dr1_0_6_b = index.add %dr1_0_6_a, %lane_half : index
     %dr1_0_6 = index.assume %dr1_0_6_b [range(%dr1_0_6_b, 0, 255)] : index
-    view.store %x1_0_6, %acc_view[%ot1, %oh1, %slot, %dr1_0_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_6, %acc_view[%ot1, %oh1, %slot, %dr1_0_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_0_7 = vector.extract %of1_0[%e0_7] : vector<8xf32> -> f32
     %dr1_0_7_c = index.constant 14 : index
     %dr1_0_7_a = index.add %my_dim0, %dr1_0_7_c : index
     %dr1_0_7_b = index.add %dr1_0_7_a, %lane_half : index
     %dr1_0_7 = index.assume %dr1_0_7_b [range(%dr1_0_7_b, 0, 255)] : index
-    view.store %x1_0_7, %acc_view[%ot1, %oh1, %slot, %dr1_0_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_0_7, %acc_view[%ot1, %oh1, %slot, %dr1_0_7] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_0 = vector.extract %of1_1[%e0_0] : vector<8xf32> -> f32
     %dr1_1_0_c = index.constant 16 : index
     %dr1_1_0_a = index.add %my_dim0, %dr1_1_0_c : index
     %dr1_1_0_b = index.add %dr1_1_0_a, %lane_half : index
     %dr1_1_0 = index.assume %dr1_1_0_b [range(%dr1_1_0_b, 0, 255)] : index
-    view.store %x1_1_0, %acc_view[%ot1, %oh1, %slot, %dr1_1_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_0, %acc_view[%ot1, %oh1, %slot, %dr1_1_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_1 = vector.extract %of1_1[%e0_1] : vector<8xf32> -> f32
     %dr1_1_1_c = index.constant 18 : index
     %dr1_1_1_a = index.add %my_dim0, %dr1_1_1_c : index
     %dr1_1_1_b = index.add %dr1_1_1_a, %lane_half : index
     %dr1_1_1 = index.assume %dr1_1_1_b [range(%dr1_1_1_b, 0, 255)] : index
-    view.store %x1_1_1, %acc_view[%ot1, %oh1, %slot, %dr1_1_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_1, %acc_view[%ot1, %oh1, %slot, %dr1_1_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_2 = vector.extract %of1_1[%e0_2] : vector<8xf32> -> f32
     %dr1_1_2_c = index.constant 20 : index
     %dr1_1_2_a = index.add %my_dim0, %dr1_1_2_c : index
     %dr1_1_2_b = index.add %dr1_1_2_a, %lane_half : index
     %dr1_1_2 = index.assume %dr1_1_2_b [range(%dr1_1_2_b, 0, 255)] : index
-    view.store %x1_1_2, %acc_view[%ot1, %oh1, %slot, %dr1_1_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_2, %acc_view[%ot1, %oh1, %slot, %dr1_1_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_3 = vector.extract %of1_1[%e0_3] : vector<8xf32> -> f32
     %dr1_1_3_c = index.constant 22 : index
     %dr1_1_3_a = index.add %my_dim0, %dr1_1_3_c : index
     %dr1_1_3_b = index.add %dr1_1_3_a, %lane_half : index
     %dr1_1_3 = index.assume %dr1_1_3_b [range(%dr1_1_3_b, 0, 255)] : index
-    view.store %x1_1_3, %acc_view[%ot1, %oh1, %slot, %dr1_1_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_3, %acc_view[%ot1, %oh1, %slot, %dr1_1_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_4 = vector.extract %of1_1[%e0_4] : vector<8xf32> -> f32
     %dr1_1_4_c = index.constant 24 : index
     %dr1_1_4_a = index.add %my_dim0, %dr1_1_4_c : index
     %dr1_1_4_b = index.add %dr1_1_4_a, %lane_half : index
     %dr1_1_4 = index.assume %dr1_1_4_b [range(%dr1_1_4_b, 0, 255)] : index
-    view.store %x1_1_4, %acc_view[%ot1, %oh1, %slot, %dr1_1_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_4, %acc_view[%ot1, %oh1, %slot, %dr1_1_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_5 = vector.extract %of1_1[%e0_5] : vector<8xf32> -> f32
     %dr1_1_5_c = index.constant 26 : index
     %dr1_1_5_a = index.add %my_dim0, %dr1_1_5_c : index
     %dr1_1_5_b = index.add %dr1_1_5_a, %lane_half : index
     %dr1_1_5 = index.assume %dr1_1_5_b [range(%dr1_1_5_b, 0, 255)] : index
-    view.store %x1_1_5, %acc_view[%ot1, %oh1, %slot, %dr1_1_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_5, %acc_view[%ot1, %oh1, %slot, %dr1_1_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_6 = vector.extract %of1_1[%e0_6] : vector<8xf32> -> f32
     %dr1_1_6_c = index.constant 28 : index
     %dr1_1_6_a = index.add %my_dim0, %dr1_1_6_c : index
     %dr1_1_6_b = index.add %dr1_1_6_a, %lane_half : index
     %dr1_1_6 = index.assume %dr1_1_6_b [range(%dr1_1_6_b, 0, 255)] : index
-    view.store %x1_1_6, %acc_view[%ot1, %oh1, %slot, %dr1_1_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_6, %acc_view[%ot1, %oh1, %slot, %dr1_1_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_1_7 = vector.extract %of1_1[%e0_7] : vector<8xf32> -> f32
     %dr1_1_7_c = index.constant 30 : index
     %dr1_1_7_a = index.add %my_dim0, %dr1_1_7_c : index
     %dr1_1_7_b = index.add %dr1_1_7_a, %lane_half : index
     %dr1_1_7 = index.assume %dr1_1_7_b [range(%dr1_1_7_b, 0, 255)] : index
-    view.store %x1_1_7, %acc_view[%ot1, %oh1, %slot, %dr1_1_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_1_7, %acc_view[%ot1, %oh1, %slot, %dr1_1_7] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_0 = vector.extract %of1_2[%e0_0] : vector<8xf32> -> f32
     %dr1_2_0_c = index.constant 32 : index
     %dr1_2_0_a = index.add %my_dim0, %dr1_2_0_c : index
     %dr1_2_0_b = index.add %dr1_2_0_a, %lane_half : index
     %dr1_2_0 = index.assume %dr1_2_0_b [range(%dr1_2_0_b, 0, 255)] : index
-    view.store %x1_2_0, %acc_view[%ot1, %oh1, %slot, %dr1_2_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_0, %acc_view[%ot1, %oh1, %slot, %dr1_2_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_1 = vector.extract %of1_2[%e0_1] : vector<8xf32> -> f32
     %dr1_2_1_c = index.constant 34 : index
     %dr1_2_1_a = index.add %my_dim0, %dr1_2_1_c : index
     %dr1_2_1_b = index.add %dr1_2_1_a, %lane_half : index
     %dr1_2_1 = index.assume %dr1_2_1_b [range(%dr1_2_1_b, 0, 255)] : index
-    view.store %x1_2_1, %acc_view[%ot1, %oh1, %slot, %dr1_2_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_1, %acc_view[%ot1, %oh1, %slot, %dr1_2_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_2 = vector.extract %of1_2[%e0_2] : vector<8xf32> -> f32
     %dr1_2_2_c = index.constant 36 : index
     %dr1_2_2_a = index.add %my_dim0, %dr1_2_2_c : index
     %dr1_2_2_b = index.add %dr1_2_2_a, %lane_half : index
     %dr1_2_2 = index.assume %dr1_2_2_b [range(%dr1_2_2_b, 0, 255)] : index
-    view.store %x1_2_2, %acc_view[%ot1, %oh1, %slot, %dr1_2_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_2, %acc_view[%ot1, %oh1, %slot, %dr1_2_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_3 = vector.extract %of1_2[%e0_3] : vector<8xf32> -> f32
     %dr1_2_3_c = index.constant 38 : index
     %dr1_2_3_a = index.add %my_dim0, %dr1_2_3_c : index
     %dr1_2_3_b = index.add %dr1_2_3_a, %lane_half : index
     %dr1_2_3 = index.assume %dr1_2_3_b [range(%dr1_2_3_b, 0, 255)] : index
-    view.store %x1_2_3, %acc_view[%ot1, %oh1, %slot, %dr1_2_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_3, %acc_view[%ot1, %oh1, %slot, %dr1_2_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_4 = vector.extract %of1_2[%e0_4] : vector<8xf32> -> f32
     %dr1_2_4_c = index.constant 40 : index
     %dr1_2_4_a = index.add %my_dim0, %dr1_2_4_c : index
     %dr1_2_4_b = index.add %dr1_2_4_a, %lane_half : index
     %dr1_2_4 = index.assume %dr1_2_4_b [range(%dr1_2_4_b, 0, 255)] : index
-    view.store %x1_2_4, %acc_view[%ot1, %oh1, %slot, %dr1_2_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_4, %acc_view[%ot1, %oh1, %slot, %dr1_2_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_5 = vector.extract %of1_2[%e0_5] : vector<8xf32> -> f32
     %dr1_2_5_c = index.constant 42 : index
     %dr1_2_5_a = index.add %my_dim0, %dr1_2_5_c : index
     %dr1_2_5_b = index.add %dr1_2_5_a, %lane_half : index
     %dr1_2_5 = index.assume %dr1_2_5_b [range(%dr1_2_5_b, 0, 255)] : index
-    view.store %x1_2_5, %acc_view[%ot1, %oh1, %slot, %dr1_2_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_5, %acc_view[%ot1, %oh1, %slot, %dr1_2_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_6 = vector.extract %of1_2[%e0_6] : vector<8xf32> -> f32
     %dr1_2_6_c = index.constant 44 : index
     %dr1_2_6_a = index.add %my_dim0, %dr1_2_6_c : index
     %dr1_2_6_b = index.add %dr1_2_6_a, %lane_half : index
     %dr1_2_6 = index.assume %dr1_2_6_b [range(%dr1_2_6_b, 0, 255)] : index
-    view.store %x1_2_6, %acc_view[%ot1, %oh1, %slot, %dr1_2_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_6, %acc_view[%ot1, %oh1, %slot, %dr1_2_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_2_7 = vector.extract %of1_2[%e0_7] : vector<8xf32> -> f32
     %dr1_2_7_c = index.constant 46 : index
     %dr1_2_7_a = index.add %my_dim0, %dr1_2_7_c : index
     %dr1_2_7_b = index.add %dr1_2_7_a, %lane_half : index
     %dr1_2_7 = index.assume %dr1_2_7_b [range(%dr1_2_7_b, 0, 255)] : index
-    view.store %x1_2_7, %acc_view[%ot1, %oh1, %slot, %dr1_2_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_2_7, %acc_view[%ot1, %oh1, %slot, %dr1_2_7] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_0 = vector.extract %of1_3[%e0_0] : vector<8xf32> -> f32
     %dr1_3_0_c = index.constant 48 : index
     %dr1_3_0_a = index.add %my_dim0, %dr1_3_0_c : index
     %dr1_3_0_b = index.add %dr1_3_0_a, %lane_half : index
     %dr1_3_0 = index.assume %dr1_3_0_b [range(%dr1_3_0_b, 0, 255)] : index
-    view.store %x1_3_0, %acc_view[%ot1, %oh1, %slot, %dr1_3_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_0, %acc_view[%ot1, %oh1, %slot, %dr1_3_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_1 = vector.extract %of1_3[%e0_1] : vector<8xf32> -> f32
     %dr1_3_1_c = index.constant 50 : index
     %dr1_3_1_a = index.add %my_dim0, %dr1_3_1_c : index
     %dr1_3_1_b = index.add %dr1_3_1_a, %lane_half : index
     %dr1_3_1 = index.assume %dr1_3_1_b [range(%dr1_3_1_b, 0, 255)] : index
-    view.store %x1_3_1, %acc_view[%ot1, %oh1, %slot, %dr1_3_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_1, %acc_view[%ot1, %oh1, %slot, %dr1_3_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_2 = vector.extract %of1_3[%e0_2] : vector<8xf32> -> f32
     %dr1_3_2_c = index.constant 52 : index
     %dr1_3_2_a = index.add %my_dim0, %dr1_3_2_c : index
     %dr1_3_2_b = index.add %dr1_3_2_a, %lane_half : index
     %dr1_3_2 = index.assume %dr1_3_2_b [range(%dr1_3_2_b, 0, 255)] : index
-    view.store %x1_3_2, %acc_view[%ot1, %oh1, %slot, %dr1_3_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_2, %acc_view[%ot1, %oh1, %slot, %dr1_3_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_3 = vector.extract %of1_3[%e0_3] : vector<8xf32> -> f32
     %dr1_3_3_c = index.constant 54 : index
     %dr1_3_3_a = index.add %my_dim0, %dr1_3_3_c : index
     %dr1_3_3_b = index.add %dr1_3_3_a, %lane_half : index
     %dr1_3_3 = index.assume %dr1_3_3_b [range(%dr1_3_3_b, 0, 255)] : index
-    view.store %x1_3_3, %acc_view[%ot1, %oh1, %slot, %dr1_3_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_3, %acc_view[%ot1, %oh1, %slot, %dr1_3_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_4 = vector.extract %of1_3[%e0_4] : vector<8xf32> -> f32
     %dr1_3_4_c = index.constant 56 : index
     %dr1_3_4_a = index.add %my_dim0, %dr1_3_4_c : index
     %dr1_3_4_b = index.add %dr1_3_4_a, %lane_half : index
     %dr1_3_4 = index.assume %dr1_3_4_b [range(%dr1_3_4_b, 0, 255)] : index
-    view.store %x1_3_4, %acc_view[%ot1, %oh1, %slot, %dr1_3_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_4, %acc_view[%ot1, %oh1, %slot, %dr1_3_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_5 = vector.extract %of1_3[%e0_5] : vector<8xf32> -> f32
     %dr1_3_5_c = index.constant 58 : index
     %dr1_3_5_a = index.add %my_dim0, %dr1_3_5_c : index
     %dr1_3_5_b = index.add %dr1_3_5_a, %lane_half : index
     %dr1_3_5 = index.assume %dr1_3_5_b [range(%dr1_3_5_b, 0, 255)] : index
-    view.store %x1_3_5, %acc_view[%ot1, %oh1, %slot, %dr1_3_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_5, %acc_view[%ot1, %oh1, %slot, %dr1_3_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_6 = vector.extract %of1_3[%e0_6] : vector<8xf32> -> f32
     %dr1_3_6_c = index.constant 60 : index
     %dr1_3_6_a = index.add %my_dim0, %dr1_3_6_c : index
     %dr1_3_6_b = index.add %dr1_3_6_a, %lane_half : index
     %dr1_3_6 = index.assume %dr1_3_6_b [range(%dr1_3_6_b, 0, 255)] : index
-    view.store %x1_3_6, %acc_view[%ot1, %oh1, %slot, %dr1_3_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_6, %acc_view[%ot1, %oh1, %slot, %dr1_3_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_3_7 = vector.extract %of1_3[%e0_7] : vector<8xf32> -> f32
     %dr1_3_7_c = index.constant 62 : index
     %dr1_3_7_a = index.add %my_dim0, %dr1_3_7_c : index
     %dr1_3_7_b = index.add %dr1_3_7_a, %lane_half : index
     %dr1_3_7 = index.assume %dr1_3_7_b [range(%dr1_3_7_b, 0, 255)] : index
-    view.store %x1_3_7, %acc_view[%ot1, %oh1, %slot, %dr1_3_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_3_7, %acc_view[%ot1, %oh1, %slot, %dr1_3_7] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_0 = vector.extract %of1_4[%e0_0] : vector<8xf32> -> f32
     %dr1_4_0_c = index.constant 64 : index
     %dr1_4_0_a = index.add %my_dim0, %dr1_4_0_c : index
     %dr1_4_0_b = index.add %dr1_4_0_a, %lane_half : index
     %dr1_4_0 = index.assume %dr1_4_0_b [range(%dr1_4_0_b, 0, 255)] : index
-    view.store %x1_4_0, %acc_view[%ot1, %oh1, %slot, %dr1_4_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_0, %acc_view[%ot1, %oh1, %slot, %dr1_4_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_1 = vector.extract %of1_4[%e0_1] : vector<8xf32> -> f32
     %dr1_4_1_c = index.constant 66 : index
     %dr1_4_1_a = index.add %my_dim0, %dr1_4_1_c : index
     %dr1_4_1_b = index.add %dr1_4_1_a, %lane_half : index
     %dr1_4_1 = index.assume %dr1_4_1_b [range(%dr1_4_1_b, 0, 255)] : index
-    view.store %x1_4_1, %acc_view[%ot1, %oh1, %slot, %dr1_4_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_1, %acc_view[%ot1, %oh1, %slot, %dr1_4_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_2 = vector.extract %of1_4[%e0_2] : vector<8xf32> -> f32
     %dr1_4_2_c = index.constant 68 : index
     %dr1_4_2_a = index.add %my_dim0, %dr1_4_2_c : index
     %dr1_4_2_b = index.add %dr1_4_2_a, %lane_half : index
     %dr1_4_2 = index.assume %dr1_4_2_b [range(%dr1_4_2_b, 0, 255)] : index
-    view.store %x1_4_2, %acc_view[%ot1, %oh1, %slot, %dr1_4_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_2, %acc_view[%ot1, %oh1, %slot, %dr1_4_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_3 = vector.extract %of1_4[%e0_3] : vector<8xf32> -> f32
     %dr1_4_3_c = index.constant 70 : index
     %dr1_4_3_a = index.add %my_dim0, %dr1_4_3_c : index
     %dr1_4_3_b = index.add %dr1_4_3_a, %lane_half : index
     %dr1_4_3 = index.assume %dr1_4_3_b [range(%dr1_4_3_b, 0, 255)] : index
-    view.store %x1_4_3, %acc_view[%ot1, %oh1, %slot, %dr1_4_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_3, %acc_view[%ot1, %oh1, %slot, %dr1_4_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_4 = vector.extract %of1_4[%e0_4] : vector<8xf32> -> f32
     %dr1_4_4_c = index.constant 72 : index
     %dr1_4_4_a = index.add %my_dim0, %dr1_4_4_c : index
     %dr1_4_4_b = index.add %dr1_4_4_a, %lane_half : index
     %dr1_4_4 = index.assume %dr1_4_4_b [range(%dr1_4_4_b, 0, 255)] : index
-    view.store %x1_4_4, %acc_view[%ot1, %oh1, %slot, %dr1_4_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_4, %acc_view[%ot1, %oh1, %slot, %dr1_4_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_5 = vector.extract %of1_4[%e0_5] : vector<8xf32> -> f32
     %dr1_4_5_c = index.constant 74 : index
     %dr1_4_5_a = index.add %my_dim0, %dr1_4_5_c : index
     %dr1_4_5_b = index.add %dr1_4_5_a, %lane_half : index
     %dr1_4_5 = index.assume %dr1_4_5_b [range(%dr1_4_5_b, 0, 255)] : index
-    view.store %x1_4_5, %acc_view[%ot1, %oh1, %slot, %dr1_4_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_5, %acc_view[%ot1, %oh1, %slot, %dr1_4_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_6 = vector.extract %of1_4[%e0_6] : vector<8xf32> -> f32
     %dr1_4_6_c = index.constant 76 : index
     %dr1_4_6_a = index.add %my_dim0, %dr1_4_6_c : index
     %dr1_4_6_b = index.add %dr1_4_6_a, %lane_half : index
     %dr1_4_6 = index.assume %dr1_4_6_b [range(%dr1_4_6_b, 0, 255)] : index
-    view.store %x1_4_6, %acc_view[%ot1, %oh1, %slot, %dr1_4_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_6, %acc_view[%ot1, %oh1, %slot, %dr1_4_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_4_7 = vector.extract %of1_4[%e0_7] : vector<8xf32> -> f32
     %dr1_4_7_c = index.constant 78 : index
     %dr1_4_7_a = index.add %my_dim0, %dr1_4_7_c : index
     %dr1_4_7_b = index.add %dr1_4_7_a, %lane_half : index
     %dr1_4_7 = index.assume %dr1_4_7_b [range(%dr1_4_7_b, 0, 255)] : index
-    view.store %x1_4_7, %acc_view[%ot1, %oh1, %slot, %dr1_4_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_4_7, %acc_view[%ot1, %oh1, %slot, %dr1_4_7] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_0 = vector.extract %of1_5[%e0_0] : vector<8xf32> -> f32
     %dr1_5_0_c = index.constant 80 : index
     %dr1_5_0_a = index.add %my_dim0, %dr1_5_0_c : index
     %dr1_5_0_b = index.add %dr1_5_0_a, %lane_half : index
     %dr1_5_0 = index.assume %dr1_5_0_b [range(%dr1_5_0_b, 0, 255)] : index
-    view.store %x1_5_0, %acc_view[%ot1, %oh1, %slot, %dr1_5_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_0, %acc_view[%ot1, %oh1, %slot, %dr1_5_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_1 = vector.extract %of1_5[%e0_1] : vector<8xf32> -> f32
     %dr1_5_1_c = index.constant 82 : index
     %dr1_5_1_a = index.add %my_dim0, %dr1_5_1_c : index
     %dr1_5_1_b = index.add %dr1_5_1_a, %lane_half : index
     %dr1_5_1 = index.assume %dr1_5_1_b [range(%dr1_5_1_b, 0, 255)] : index
-    view.store %x1_5_1, %acc_view[%ot1, %oh1, %slot, %dr1_5_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_1, %acc_view[%ot1, %oh1, %slot, %dr1_5_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_2 = vector.extract %of1_5[%e0_2] : vector<8xf32> -> f32
     %dr1_5_2_c = index.constant 84 : index
     %dr1_5_2_a = index.add %my_dim0, %dr1_5_2_c : index
     %dr1_5_2_b = index.add %dr1_5_2_a, %lane_half : index
     %dr1_5_2 = index.assume %dr1_5_2_b [range(%dr1_5_2_b, 0, 255)] : index
-    view.store %x1_5_2, %acc_view[%ot1, %oh1, %slot, %dr1_5_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_2, %acc_view[%ot1, %oh1, %slot, %dr1_5_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_3 = vector.extract %of1_5[%e0_3] : vector<8xf32> -> f32
     %dr1_5_3_c = index.constant 86 : index
     %dr1_5_3_a = index.add %my_dim0, %dr1_5_3_c : index
     %dr1_5_3_b = index.add %dr1_5_3_a, %lane_half : index
     %dr1_5_3 = index.assume %dr1_5_3_b [range(%dr1_5_3_b, 0, 255)] : index
-    view.store %x1_5_3, %acc_view[%ot1, %oh1, %slot, %dr1_5_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_3, %acc_view[%ot1, %oh1, %slot, %dr1_5_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_4 = vector.extract %of1_5[%e0_4] : vector<8xf32> -> f32
     %dr1_5_4_c = index.constant 88 : index
     %dr1_5_4_a = index.add %my_dim0, %dr1_5_4_c : index
     %dr1_5_4_b = index.add %dr1_5_4_a, %lane_half : index
     %dr1_5_4 = index.assume %dr1_5_4_b [range(%dr1_5_4_b, 0, 255)] : index
-    view.store %x1_5_4, %acc_view[%ot1, %oh1, %slot, %dr1_5_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_4, %acc_view[%ot1, %oh1, %slot, %dr1_5_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_5 = vector.extract %of1_5[%e0_5] : vector<8xf32> -> f32
     %dr1_5_5_c = index.constant 90 : index
     %dr1_5_5_a = index.add %my_dim0, %dr1_5_5_c : index
     %dr1_5_5_b = index.add %dr1_5_5_a, %lane_half : index
     %dr1_5_5 = index.assume %dr1_5_5_b [range(%dr1_5_5_b, 0, 255)] : index
-    view.store %x1_5_5, %acc_view[%ot1, %oh1, %slot, %dr1_5_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_5, %acc_view[%ot1, %oh1, %slot, %dr1_5_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_6 = vector.extract %of1_5[%e0_6] : vector<8xf32> -> f32
     %dr1_5_6_c = index.constant 92 : index
     %dr1_5_6_a = index.add %my_dim0, %dr1_5_6_c : index
     %dr1_5_6_b = index.add %dr1_5_6_a, %lane_half : index
     %dr1_5_6 = index.assume %dr1_5_6_b [range(%dr1_5_6_b, 0, 255)] : index
-    view.store %x1_5_6, %acc_view[%ot1, %oh1, %slot, %dr1_5_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_6, %acc_view[%ot1, %oh1, %slot, %dr1_5_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_5_7 = vector.extract %of1_5[%e0_7] : vector<8xf32> -> f32
     %dr1_5_7_c = index.constant 94 : index
     %dr1_5_7_a = index.add %my_dim0, %dr1_5_7_c : index
     %dr1_5_7_b = index.add %dr1_5_7_a, %lane_half : index
     %dr1_5_7 = index.assume %dr1_5_7_b [range(%dr1_5_7_b, 0, 255)] : index
-    view.store %x1_5_7, %acc_view[%ot1, %oh1, %slot, %dr1_5_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_5_7, %acc_view[%ot1, %oh1, %slot, %dr1_5_7] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_0 = vector.extract %of1_6[%e0_0] : vector<8xf32> -> f32
     %dr1_6_0_c = index.constant 96 : index
     %dr1_6_0_a = index.add %my_dim0, %dr1_6_0_c : index
     %dr1_6_0_b = index.add %dr1_6_0_a, %lane_half : index
     %dr1_6_0 = index.assume %dr1_6_0_b [range(%dr1_6_0_b, 0, 255)] : index
-    view.store %x1_6_0, %acc_view[%ot1, %oh1, %slot, %dr1_6_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_0, %acc_view[%ot1, %oh1, %slot, %dr1_6_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_1 = vector.extract %of1_6[%e0_1] : vector<8xf32> -> f32
     %dr1_6_1_c = index.constant 98 : index
     %dr1_6_1_a = index.add %my_dim0, %dr1_6_1_c : index
     %dr1_6_1_b = index.add %dr1_6_1_a, %lane_half : index
     %dr1_6_1 = index.assume %dr1_6_1_b [range(%dr1_6_1_b, 0, 255)] : index
-    view.store %x1_6_1, %acc_view[%ot1, %oh1, %slot, %dr1_6_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_1, %acc_view[%ot1, %oh1, %slot, %dr1_6_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_2 = vector.extract %of1_6[%e0_2] : vector<8xf32> -> f32
     %dr1_6_2_c = index.constant 100 : index
     %dr1_6_2_a = index.add %my_dim0, %dr1_6_2_c : index
     %dr1_6_2_b = index.add %dr1_6_2_a, %lane_half : index
     %dr1_6_2 = index.assume %dr1_6_2_b [range(%dr1_6_2_b, 0, 255)] : index
-    view.store %x1_6_2, %acc_view[%ot1, %oh1, %slot, %dr1_6_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_2, %acc_view[%ot1, %oh1, %slot, %dr1_6_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_3 = vector.extract %of1_6[%e0_3] : vector<8xf32> -> f32
     %dr1_6_3_c = index.constant 102 : index
     %dr1_6_3_a = index.add %my_dim0, %dr1_6_3_c : index
     %dr1_6_3_b = index.add %dr1_6_3_a, %lane_half : index
     %dr1_6_3 = index.assume %dr1_6_3_b [range(%dr1_6_3_b, 0, 255)] : index
-    view.store %x1_6_3, %acc_view[%ot1, %oh1, %slot, %dr1_6_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_3, %acc_view[%ot1, %oh1, %slot, %dr1_6_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_4 = vector.extract %of1_6[%e0_4] : vector<8xf32> -> f32
     %dr1_6_4_c = index.constant 104 : index
     %dr1_6_4_a = index.add %my_dim0, %dr1_6_4_c : index
     %dr1_6_4_b = index.add %dr1_6_4_a, %lane_half : index
     %dr1_6_4 = index.assume %dr1_6_4_b [range(%dr1_6_4_b, 0, 255)] : index
-    view.store %x1_6_4, %acc_view[%ot1, %oh1, %slot, %dr1_6_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_4, %acc_view[%ot1, %oh1, %slot, %dr1_6_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_5 = vector.extract %of1_6[%e0_5] : vector<8xf32> -> f32
     %dr1_6_5_c = index.constant 106 : index
     %dr1_6_5_a = index.add %my_dim0, %dr1_6_5_c : index
     %dr1_6_5_b = index.add %dr1_6_5_a, %lane_half : index
     %dr1_6_5 = index.assume %dr1_6_5_b [range(%dr1_6_5_b, 0, 255)] : index
-    view.store %x1_6_5, %acc_view[%ot1, %oh1, %slot, %dr1_6_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_5, %acc_view[%ot1, %oh1, %slot, %dr1_6_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_6 = vector.extract %of1_6[%e0_6] : vector<8xf32> -> f32
     %dr1_6_6_c = index.constant 108 : index
     %dr1_6_6_a = index.add %my_dim0, %dr1_6_6_c : index
     %dr1_6_6_b = index.add %dr1_6_6_a, %lane_half : index
     %dr1_6_6 = index.assume %dr1_6_6_b [range(%dr1_6_6_b, 0, 255)] : index
-    view.store %x1_6_6, %acc_view[%ot1, %oh1, %slot, %dr1_6_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_6, %acc_view[%ot1, %oh1, %slot, %dr1_6_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_6_7 = vector.extract %of1_6[%e0_7] : vector<8xf32> -> f32
     %dr1_6_7_c = index.constant 110 : index
     %dr1_6_7_a = index.add %my_dim0, %dr1_6_7_c : index
     %dr1_6_7_b = index.add %dr1_6_7_a, %lane_half : index
     %dr1_6_7 = index.assume %dr1_6_7_b [range(%dr1_6_7_b, 0, 255)] : index
-    view.store %x1_6_7, %acc_view[%ot1, %oh1, %slot, %dr1_6_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_6_7, %acc_view[%ot1, %oh1, %slot, %dr1_6_7] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_0 = vector.extract %of1_7[%e0_0] : vector<8xf32> -> f32
     %dr1_7_0_c = index.constant 112 : index
     %dr1_7_0_a = index.add %my_dim0, %dr1_7_0_c : index
     %dr1_7_0_b = index.add %dr1_7_0_a, %lane_half : index
     %dr1_7_0 = index.assume %dr1_7_0_b [range(%dr1_7_0_b, 0, 255)] : index
-    view.store %x1_7_0, %acc_view[%ot1, %oh1, %slot, %dr1_7_0] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_0, %acc_view[%ot1, %oh1, %slot, %dr1_7_0] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_1 = vector.extract %of1_7[%e0_1] : vector<8xf32> -> f32
     %dr1_7_1_c = index.constant 114 : index
     %dr1_7_1_a = index.add %my_dim0, %dr1_7_1_c : index
     %dr1_7_1_b = index.add %dr1_7_1_a, %lane_half : index
     %dr1_7_1 = index.assume %dr1_7_1_b [range(%dr1_7_1_b, 0, 255)] : index
-    view.store %x1_7_1, %acc_view[%ot1, %oh1, %slot, %dr1_7_1] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_1, %acc_view[%ot1, %oh1, %slot, %dr1_7_1] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_2 = vector.extract %of1_7[%e0_2] : vector<8xf32> -> f32
     %dr1_7_2_c = index.constant 116 : index
     %dr1_7_2_a = index.add %my_dim0, %dr1_7_2_c : index
     %dr1_7_2_b = index.add %dr1_7_2_a, %lane_half : index
     %dr1_7_2 = index.assume %dr1_7_2_b [range(%dr1_7_2_b, 0, 255)] : index
-    view.store %x1_7_2, %acc_view[%ot1, %oh1, %slot, %dr1_7_2] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_2, %acc_view[%ot1, %oh1, %slot, %dr1_7_2] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_3 = vector.extract %of1_7[%e0_3] : vector<8xf32> -> f32
     %dr1_7_3_c = index.constant 118 : index
     %dr1_7_3_a = index.add %my_dim0, %dr1_7_3_c : index
     %dr1_7_3_b = index.add %dr1_7_3_a, %lane_half : index
     %dr1_7_3 = index.assume %dr1_7_3_b [range(%dr1_7_3_b, 0, 255)] : index
-    view.store %x1_7_3, %acc_view[%ot1, %oh1, %slot, %dr1_7_3] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_3, %acc_view[%ot1, %oh1, %slot, %dr1_7_3] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_4 = vector.extract %of1_7[%e0_4] : vector<8xf32> -> f32
     %dr1_7_4_c = index.constant 120 : index
     %dr1_7_4_a = index.add %my_dim0, %dr1_7_4_c : index
     %dr1_7_4_b = index.add %dr1_7_4_a, %lane_half : index
     %dr1_7_4 = index.assume %dr1_7_4_b [range(%dr1_7_4_b, 0, 255)] : index
-    view.store %x1_7_4, %acc_view[%ot1, %oh1, %slot, %dr1_7_4] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_4, %acc_view[%ot1, %oh1, %slot, %dr1_7_4] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_5 = vector.extract %of1_7[%e0_5] : vector<8xf32> -> f32
     %dr1_7_5_c = index.constant 122 : index
     %dr1_7_5_a = index.add %my_dim0, %dr1_7_5_c : index
     %dr1_7_5_b = index.add %dr1_7_5_a, %lane_half : index
     %dr1_7_5 = index.assume %dr1_7_5_b [range(%dr1_7_5_b, 0, 255)] : index
-    view.store %x1_7_5, %acc_view[%ot1, %oh1, %slot, %dr1_7_5] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_5, %acc_view[%ot1, %oh1, %slot, %dr1_7_5] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_6 = vector.extract %of1_7[%e0_6] : vector<8xf32> -> f32
     %dr1_7_6_c = index.constant 124 : index
     %dr1_7_6_a = index.add %my_dim0, %dr1_7_6_c : index
     %dr1_7_6_b = index.add %dr1_7_6_a, %lane_half : index
     %dr1_7_6 = index.assume %dr1_7_6_b [range(%dr1_7_6_b, 0, 255)] : index
-    view.store %x1_7_6, %acc_view[%ot1, %oh1, %slot, %dr1_7_6] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_6, %acc_view[%ot1, %oh1, %slot, %dr1_7_6] : f32, view<[%tokens]x16x128x256xf32>
     %x1_7_7 = vector.extract %of1_7[%e0_7] : vector<8xf32> -> f32
     %dr1_7_7_c = index.constant 126 : index
     %dr1_7_7_a = index.add %my_dim0, %dr1_7_7_c : index
     %dr1_7_7_b = index.add %dr1_7_7_a, %lane_half : index
     %dr1_7_7 = index.assume %dr1_7_7_b [range(%dr1_7_7_b, 0, 255)] : index
-    view.store %x1_7_7, %acc_view[%ot1, %oh1, %slot, %dr1_7_7] : f32, view<[%tokens]x16x64x256xf32>
+    view.store %x1_7_7, %acc_view[%ot1, %oh1, %slot, %dr1_7_7] : f32, view<[%tokens]x16x128x256xf32>
     %wml1_a = index.cmp eq, %dhalf, %c0 : index
     %wml1_b = index.cmp eq, %lane_half, %c0 : index
     %wml1 = scalar.andi %wml1_a, %wml1_b : i1
     scf.if %wml1 {
-      view.store %mf2_out, %ml_view[%ot1, %oh1, %slot, 0] : f32, view<[%tokens]x16x64x2xf32>
-      view.store %lf2_out, %ml_view[%ot1, %oh1, %slot, 1] : f32, view<[%tokens]x16x64x2xf32>
+      view.store %mf2_out, %ml_view[%ot1, %oh1, %slot, 0] : f32, view<[%tokens]x16x128x2xf32>
+      view.store %lf2_out, %ml_view[%ot1, %oh1, %slot, 1] : f32, view<[%tokens]x16x128x2xf32>
     }
   }
   }
@@ -69844,7 +69876,7 @@ kernel.def target(@rdna3) export("g_attention_span11_tp") @g_attention_span11_tp
 kernel.def target(@rdna3) export("g_attention_split_sk") @g_attention_split_sk(%tokens: index) {
   %c1 = index.constant 1 : index
   %ckvh = index.constant 2 : index
-  %cS = index.constant 64 : index
+  %cS = index.constant 128 : index
   %clanes = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %ckvh, %cS) workgroup_size(%clanes, %c1, %c1) : index
 } launch(%tokens_arg: index, %layer_arg: index, %sliding: i32, %context_arg: index, %pool_arg: index, %q: buffer, %info: buffer, %origins: buffer, %arena: buffer, %part_acc: buffer, %part_ml: buffer) {
@@ -69857,7 +69889,7 @@ kernel.def target(@rdna3) export("g_attention_split_sk") @g_attention_split_sk(%
   %kv_id = kernel.workgroup.id<y> : index
   %kv_head = index.assume %kv_id [range(%kv_id, 0, 1)] : index
   %split_id = kernel.workgroup.id<z> : index
-  %split = index.assume %split_id [range(%split_id, 0, 63)] : index
+  %split = index.assume %split_id [range(%split_id, 0, 127)] : index
   %wave_id = kernel.subgroup.id : index
   %wave = index.assume %wave_id [range(%wave_id, 0, 7)] : index
   %lane_id = kernel.subgroup.lane.id : index
@@ -70460,13 +70492,13 @@ kernel.def target(@rdna3) export("g_attention_split_sk") @g_attention_split_sk(%
       scf.yield %mx15, %la15, %aa15 : f32, f32, vector<8xf32>
     }
 
-    %acc_view = buffer.view %part_acc[%zero] : buffer -> view<[%tokens]x16x64x32x8xf32>
-    vector.store %acc_final, %acc_view[%token, %bounded_head, %split, %lane, %c0] : vector<8xf32>, view<[%tokens]x16x64x32x8xf32>
+    %acc_view = buffer.view %part_acc[%zero] : buffer -> view<[%tokens]x16x128x32x8xf32>
+    vector.store %acc_final, %acc_view[%token, %bounded_head, %split, %lane, %c0] : vector<8xf32>, view<[%tokens]x16x128x32x8xf32>
     %first = index.cmp eq, %lane, %c0 : index
     scf.if %first {
-      %ml_view = buffer.view %part_ml[%zero] : buffer -> view<[%tokens]x16x64x2xf32>
-      view.store %m_final, %ml_view[%token, %bounded_head, %split, 0] : f32, view<[%tokens]x16x64x2xf32>
-      view.store %l_final, %ml_view[%token, %bounded_head, %split, 1] : f32, view<[%tokens]x16x64x2xf32>
+      %ml_view = buffer.view %part_ml[%zero] : buffer -> view<[%tokens]x16x128x2xf32>
+      view.store %m_final, %ml_view[%token, %bounded_head, %split, 0] : f32, view<[%tokens]x16x128x2xf32>
+      view.store %l_final, %ml_view[%token, %bounded_head, %split, 1] : f32, view<[%tokens]x16x128x2xf32>
     }
     }
   }
@@ -70477,7 +70509,7 @@ kernel.def target(@rdna3) export("g_attention_split_sk") @g_attention_split_sk(%
 kernel.def target(@rdna3) export("g_attention_split_sk_tp") @g_attention_split_sk_tp(%tokens: index) {
   %c1 = index.constant 1 : index
   %ckvh = index.constant 1 : index
-  %cS = index.constant 64 : index
+  %cS = index.constant 128 : index
   %clanes = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %ckvh, %cS) workgroup_size(%clanes, %c1, %c1) : index
 } launch(%tokens_arg: index, %layer_arg: index, %sliding: i32, %context_arg: index, %pool_arg: index, %q: buffer, %info: buffer, %origins: buffer, %arena: buffer, %part_acc: buffer, %part_ml: buffer) {
@@ -70491,7 +70523,7 @@ kernel.def target(@rdna3) export("g_attention_split_sk_tp") @g_attention_split_s
   %kv_shard = config.get @loom.shard : index
   %kv_head = index.assume %kv_shard [range(%kv_shard, 0, 1)] : index
   %split_id = kernel.workgroup.id<z> : index
-  %split = index.assume %split_id [range(%split_id, 0, 63)] : index
+  %split = index.assume %split_id [range(%split_id, 0, 127)] : index
   %wave_id = kernel.subgroup.id : index
   %wave = index.assume %wave_id [range(%wave_id, 0, 7)] : index
   %lane_id = kernel.subgroup.lane.id : index
@@ -71094,13 +71126,13 @@ kernel.def target(@rdna3) export("g_attention_split_sk_tp") @g_attention_split_s
       scf.yield %mx15, %la15, %aa15 : f32, f32, vector<8xf32>
     }
 
-    %acc_view = buffer.view %part_acc[%zero] : buffer -> view<[%tokens]x16x64x32x8xf32>
-    vector.store %acc_final, %acc_view[%token, %bounded_head, %split, %lane, %c0] : vector<8xf32>, view<[%tokens]x16x64x32x8xf32>
+    %acc_view = buffer.view %part_acc[%zero] : buffer -> view<[%tokens]x16x128x32x8xf32>
+    vector.store %acc_final, %acc_view[%token, %bounded_head, %split, %lane, %c0] : vector<8xf32>, view<[%tokens]x16x128x32x8xf32>
     %first = index.cmp eq, %lane, %c0 : index
     scf.if %first {
-      %ml_view = buffer.view %part_ml[%zero] : buffer -> view<[%tokens]x16x64x2xf32>
-      view.store %m_final, %ml_view[%token, %bounded_head, %split, 0] : f32, view<[%tokens]x16x64x2xf32>
-      view.store %l_final, %ml_view[%token, %bounded_head, %split, 1] : f32, view<[%tokens]x16x64x2xf32>
+      %ml_view = buffer.view %part_ml[%zero] : buffer -> view<[%tokens]x16x128x2xf32>
+      view.store %m_final, %ml_view[%token, %bounded_head, %split, 0] : f32, view<[%tokens]x16x128x2xf32>
+      view.store %l_final, %ml_view[%token, %bounded_head, %split, 1] : f32, view<[%tokens]x16x128x2xf32>
     }
     }
   }
@@ -86361,15 +86393,15 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   %info = buffer.alloca<global> align(256) %info_size : buffer
   %f = buffer.alloca<global> align(256) %ffn_size : buffer
   %partials = buffer.alloca<global> align(256) %partial_size : buffer
-  // 64 splits per head for decode, 16 for the prefill fallback.
+  // Up to 128 splits per head for decode, 16 for the prefill fallback.
   %c64 = index.constant 64 : index
   // NO_GEMM=1 (diagnostic build): %c_never keeps every epoch on the decode kernels.
   %c_never = index.constant 1000000 : index
   %c128 = index.constant 128 : index
   %prefill_shape = index.cmp uge, %t, %c64 : index
-  %pacc_dec = index.constant 1048576 : offset
+  %pacc_dec = index.constant 2097152 : offset
   %pacc_pre = index.constant 262144 : offset
-  %pml_dec = index.constant 8192 : offset
+  %pml_dec = index.constant 16384 : offset
   %pml_pre = index.constant 2048 : offset
   %pacc_bytes = scf.select %prefill_shape, %pacc_pre, %pacc_dec : offset
   %pml_bytes = scf.select %prefill_shape, %pml_pre, %pml_dec : offset
@@ -103774,15 +103806,15 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   %info = buffer.alloca<global> align(256) %info_size : buffer
   %f = buffer.alloca<global> align(256) %ffn_size : buffer
   %partials = buffer.alloca<global> align(256) %partial_size : buffer
-  // 64 splits per head for decode, 16 for the prefill fallback.
+  // Up to 128 splits per head for decode, 16 for the prefill fallback.
   %c64 = index.constant 64 : index
   // NO_GEMM=1 (diagnostic build): %c_never keeps every epoch on the decode kernels.
   %c_never = index.constant 1000000 : index
   %c128 = index.constant 128 : index
   %prefill_shape = index.cmp uge, %t, %c64 : index
-  %pacc_dec = index.constant 1048576 : offset
+  %pacc_dec = index.constant 2097152 : offset
   %pacc_pre = index.constant 262144 : offset
-  %pml_dec = index.constant 8192 : offset
+  %pml_dec = index.constant 16384 : offset
   %pml_pre = index.constant 2048 : offset
   %pacc_bytes = scf.select %prefill_shape, %pacc_pre, %pacc_dec : offset
   %pml_bytes = scf.select %prefill_shape, %pml_pre, %pml_dec : offset
@@ -120431,15 +120463,15 @@ command.def public target(@device) @llm_mtp_warm() launch(%w_embed: buffer, %wr0
   %info = buffer.alloca<global> align(256) %info_size : buffer
   %f = buffer.alloca<global> align(256) %ffn_size : buffer
   %partials = buffer.alloca<global> align(256) %partial_size : buffer
-  // 64 splits per head for decode, 16 for the prefill fallback.
+  // Up to 128 splits per head for decode, 16 for the prefill fallback.
   %c64 = index.constant 64 : index
   // NO_GEMM=1 (diagnostic build): %c_never keeps every epoch on the decode kernels.
   %c_never = index.constant 1000000 : index
   %c128 = index.constant 128 : index
   %prefill_shape = index.cmp uge, %t, %c64 : index
-  %pacc_dec = index.constant 1048576 : offset
+  %pacc_dec = index.constant 2097152 : offset
   %pacc_pre = index.constant 262144 : offset
-  %pml_dec = index.constant 8192 : offset
+  %pml_dec = index.constant 16384 : offset
   %pml_pre = index.constant 2048 : offset
   %pacc_bytes = scf.select %prefill_shape, %pacc_pre, %pacc_dec : offset
   %pml_bytes = scf.select %prefill_shape, %pml_pre, %pml_dec : offset
@@ -120851,15 +120883,15 @@ command.def public target(@device) @llm_mtp_propose() launch(%w_embed: buffer, %
   %info = buffer.alloca<global> align(256) %info_size : buffer
   %f = buffer.alloca<global> align(256) %ffn_size : buffer
   %partials = buffer.alloca<global> align(256) %partial_size : buffer
-  // 64 splits per head for decode, 16 for the prefill fallback.
+  // Up to 128 splits per head for decode, 16 for the prefill fallback.
   %c64 = index.constant 64 : index
   // NO_GEMM=1 (diagnostic build): %c_never keeps every epoch on the decode kernels.
   %c_never = index.constant 1000000 : index
   %c128 = index.constant 128 : index
   %prefill_shape = index.cmp uge, %t, %c_never : index
-  %pacc_dec = index.constant 1048576 : offset
+  %pacc_dec = index.constant 2097152 : offset
   %pacc_pre = index.constant 262144 : offset
-  %pml_dec = index.constant 8192 : offset
+  %pml_dec = index.constant 16384 : offset
   %pml_pre = index.constant 2048 : offset
   %pacc_bytes = scf.select %prefill_shape, %pacc_pre, %pacc_dec : offset
   %pml_bytes = scf.select %prefill_shape, %pml_pre, %pml_dec : offset

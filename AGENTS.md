@@ -47,11 +47,12 @@ systemctl --user enable qwen4-serve qwen4-router  # start at boot (needs loginct
   (`pkg/`, with `parameter` linked to `WEIGHTS_DIR`), the binaries (`bin/`),
   the descriptors, the K/V spill directory, and the two user units.
 - `deploy/gfx1100/devices.json` pins the cards (`amdgpu://0` and `amdgpu://3`)
-  and the pools: a 36 GiB elastic model pool, a 26 GiB fixed K/V pool and an
+  and the pools: an 18 GiB elastic model pool, a 26 GiB fixed K/V pool and an
   uncached ring pool per card.
-- `deploy-s0.json`/`deploy-s1.json` are the two shards: 32 rows, 32,768-token
-  context (the program's maximum), MTP drafting, K/V parked to 40 GB of RAM
-  then disk.
+- `deploy-s0.json`/`deploy-s1.json` are the two shards: 32 rows, 262,144-token
+  context (the program's maximum), MTP drafting. K/V parking to RAM and disk is
+  off until loom-serve stops snapshotting each prefill epoch to RAM; re-enable
+  it with `spill_directory`, `spill_ram_bytes` and `spill_file_prefix`.
 - loom-serve listens on `127.0.0.1:8001`; `loom-router` serves
   `0.0.0.0:8000` with the model name `qwen4-35b-a3b`.
 - The first request after a start compiles the program (about 40 s).

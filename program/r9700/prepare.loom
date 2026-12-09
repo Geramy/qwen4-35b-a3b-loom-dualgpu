@@ -167,8 +167,8 @@ global.rodata.def @terminal = bytes("3c7c696d5f656e647c3e")
 
 global.rodata.def @empty = bytes("")
 
-// "llm requires pooled epochs without MTP, at most 128 shapes and a context of at most 32768"
-global.rodata.def @unsupported = bytes("6c6c6d20726571756972657320706f6f6c65642065706f63687320776974686f7574204d54502c206174206d6f7374203132382073686170657320616e64206120636f6e74657874206f66206174206d6f7374203332373638")
+// "llm requires pooled epochs without MTP, at most 128 shapes and a context of at most 262144"
+global.rodata.def @unsupported = bytes("6c6c6d20726571756972657320706f6f6c65642065706f63687320776974686f7574204d54502c206174206d6f7374203132382073686170657320616e64206120636f6e74657874206f66206174206d6f737420323632313434")
 
 func.decl @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %drafting: i64, %shards: i64) -> (buffer, buffer, buffer, buffer, buffer)
 
@@ -183,7 +183,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %c0_i32 = scalar.constant 0 : i32
   %c0_i64 = scalar.constant 0 : i64
   %c64_i64 = scalar.constant 128 : i64
-  %c4096_i64 = scalar.constant 32768 : i64
+  %c4096_i64 = scalar.constant 262144 : i64
   %pooled = scalar.cmpi ne, %pool, %c0_i64 : i64
   %packed = scalar.cmpi ne, %shape_count, %c0_i64 : i64
   %few_shapes = scalar.cmpi ule, %shape_count, %c64_i64 : i64
