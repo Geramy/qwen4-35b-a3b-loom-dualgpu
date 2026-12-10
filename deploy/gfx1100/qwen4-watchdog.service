@@ -1,5 +1,5 @@
 [Unit]
-Description=Turn Qwen4 K/V parking off if loom-serve's host memory runs away
+Description=Restart the Qwen4 loom-serve replica if a shard fails or stalls or its host memory runs away
 After=qwen4-serve.service
 
 [Service]
