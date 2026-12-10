@@ -86,16 +86,56 @@ program needs and builds both tools. It needs git, `bazelisk` and `lld`.
     scripts/build_hrx.sh ~/hrx-system
     ls ~/hrx-system/out          # loom-serve  loom-router
 
-| branch on [Geramy/hrx-system](https://github.com/Geramy/hrx-system) | adds |
-|---|---|
-| `r9700-serve` | the base: upstream main with the ring stack merged |
-| `loom-serve-kv-pools-parking` | the two-card ring (`loom.shards`, `loom.shard`), separate model and K/V pools, K/V parking to RAM and disk under pool pressure, ring-wide park agreement, plan comparison and fault stop |
-| `loom-serve-row-preemption` | suspending running requests to host memory when a queued prompt needs K/V room |
-| `loom-timer-backpressure` | arming host timers through the poll owner, so a burst of disconnects cannot exhaust the submission queue |
-| `loom-serve-dead-peer-timeout` | TCP keepalive and a 20 s user timeout on accepted connections |
-| `loom-serve-deferred-epoch` | retrying an epoch whose residency admission is deferred instead of failing it |
-| `loom-serve-tool-history-fields`, `loom-serve-tool-name-from-call-id` | tool-call fields in conversation history, and tool names recovered from call ids |
-| `loom-router-cancel` | `loom-router`, resetting its replica connection when a client goes away |
+`r9700-serve` on [Geramy/hrx-system](https://github.com/Geramy/hrx-system) is
+the integration branch the build starts from: upstream main with everything
+below merged. The build then merges the branches named in the script on top.
+
+### Building a release candidate
+
+Everything the service needs, as pull requests against
+[ROCm/hrx-system](https://github.com/ROCm/hrx-system) `main`. The ring stack is
+linear: each branch is built on the one above it, so its pull request also
+carries the commits of every pull request above it. Merge it top to bottom;
+merging `loom-serve-kv-pools-parking` alone brings in the whole stack up to it.
+
+| order | pull request | branch | adds |
+|---|---|---|---|
+| 1 | #3577 | `amd-peer-atomics` | system-scope atomics on device-pinned storage |
+| 2 | #3579 | `runtime-device-groups` | exchanging partial results across the devices of a group |
+| 3 | #3578 | `serve-device-groups` | device groups and a separate exchange pool in deployments |
+| 4 | #3580 | `text-shard-ring` | tensor-parallel text models across a ring of shards (`loom.shards`, `loom.shard`) |
+| 5 | #3603 | `loom-serve-ring-packet-agreement` | admitting a row on every shard in the same pass; reading reduce faults after every epoch |
+| 6 | #3604 | `loom-serve-ring-uncached-pools` | uncached pool backing as an explicit setting |
+| 7 | #3605 | `loom-serve-kv-spill` | spilling parked K/V to disk past a RAM budget |
+| 8 | #3606 | `loom-serve-nonspecial-tokens` | decoding listed special tokens in output |
+| 9 | #3607 | `loom-serve-ring-checkpoints` | checkpoint controls and resumes on every shard |
+| 10 | #3608 | `loom-serve-kv-eviction` | parking idle histories by size; waking or recomputing by cost |
+| 11 | #3609 | `loom-serve-spill-io-off-owner` | spill file I/O off the ring's owner thread; host bytes charged to the RAM budget |
+| 12 | #3613 | `loom-serve-kv-pools-parking` | a separate K/V pool, ring-wide park agreement, plan comparison and fault stop |
+| 13 | needs a pull request (base #3613) | `loom-serve-row-preemption` | suspending running requests to host memory when a queued prompt needs room |
+
+Independent of the stack, each against `main`:
+
+| pull request | branch | adds |
+|---|---|---|
+| #3551 | `loom-serve-tool-args-object` | JSON-object tool call arguments in chat history |
+| #3552 | `loom-serve-tool-call-type-default` | defaulting the tool call type to function |
+| #3554 | `loom-serve-tool-name-from-call-id` | tool messages named after their call |
+| needs a pull request | `loom-timer-backpressure` | arming host timers through the poll owner, so a burst of disconnects cannot exhaust the submission queue |
+| needs a pull request | `loom-serve-dead-peer-timeout` | TCP keepalive and a 20 s user timeout on accepted connections |
+| needs a pull request | `loom-serve-deferred-epoch` | retrying an epoch whose residency admission is deferred instead of failing it |
+| #3612 | `loom-router` | `loom-router` |
+| #3621 (base #3612) | `loom-router-cancel` | resetting the replica connection when a router client goes away |
+
+`loom-serve-tool-history-fields` only merges #3551 and #3552 and needs no pull
+request of its own. Not needed by the service: #3553 (documentation), #3566
+(analysis tools). Superseded: #3620 (closed; upstream main now cancels on a
+reset or failed send, and `loom-serve-dead-peer-timeout` adds the timeout).
+
+A release candidate is upstream `main` plus, in this order, #3613 (or
+`loom-serve-row-preemption` once it has a pull request, which contains #3613),
+the three tool pull requests, the three branches without pull requests, and
+#3621 (which contains #3612). `scripts/build_hrx.sh` builds exactly that set.
 
 Set `HRX_REPO` to build from another clone, or `BAZEL` to point at bazelisk.
 
