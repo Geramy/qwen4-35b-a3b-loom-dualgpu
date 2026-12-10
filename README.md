@@ -121,7 +121,7 @@ Independent of the stack, each against `main`:
 | #3552 | `loom-serve-tool-call-type-default` | defaulting the tool call type to function |
 | #3554 | `loom-serve-tool-name-from-call-id` | tool messages named after their call |
 | needs a pull request | `loom-timer-backpressure` | arming host timers through the poll owner, so a burst of disconnects cannot exhaust the submission queue |
-| needs a pull request | `loom-serve-dead-peer-timeout` | TCP keepalive and a 20 s user timeout on accepted connections |
+| local only, not upstreamed | `loom-serve-dead-peer-timeout` | TCP keepalive and a 20 s user timeout on accepted connections (upstream fixes this in its own pull request) |
 | needs a pull request | `loom-serve-deferred-epoch` | retrying an epoch whose residency admission is deferred instead of failing it |
 | #3612 | `loom-router` | `loom-router` |
 | #3621 (base #3612) | `loom-router-cancel` | resetting the replica connection when a router client goes away |
@@ -132,10 +132,10 @@ request of its own. Not needed by the service: #3553 (documentation), #3566
 reset or failed send, and `loom-serve-dead-peer-timeout` adds the timeout).
 
 A release candidate is upstream `main` plus, in this order, #3613, the three
-tool pull requests, the three branches without pull requests, and
-#3621 (which contains #3612), with `loom-serve-dead-peer-timeout` merged into the
-router too so it drops clients that vanish. `scripts/build_hrx.sh` builds exactly
-that set.
+tool pull requests, the two branches that need pull requests, and #3621 (which
+contains #3612). `scripts/build_hrx.sh` builds that set and adds
+`loom-serve-dead-peer-timeout` to both loom-serve and the router, so they drop
+clients that vanish; that branch stays local to this deployment.
 
 Set `HRX_REPO` to build from another clone, or `BAZEL` to point at bazelisk.
 
