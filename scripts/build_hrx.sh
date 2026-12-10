@@ -13,6 +13,7 @@ SERVE_MERGE=(loom-serve-kv-pools-parking loom-serve-row-preemption loom-timer-ba
   loom-serve-dead-peer-timeout loom-serve-deferred-epoch
   loom-serve-tool-history-fields loom-serve-tool-name-from-call-id)
 ROUTER=loom-router-cancel
+ROUTER_MERGE=(loom-serve-dead-peer-timeout)
 BAZEL=${BAZEL:-$(command -v bazelisk || command -v bazel || true)}
 [ -n "$BAZEL" ] || { echo "bazelisk not found; set BAZEL=/path/to/bazelisk" >&2; exit 1; }
 FLAGS=(--linkopt=-fuse-ld=lld --host_linkopt=-fuse-ld=lld)
@@ -20,7 +21,7 @@ GIT=(git -c advice.detachedHead=false -c user.name=build -c user.email=build@loc
 
 [ -d "$DIR/.git" ] || git clone --filter=blob:none "$REPO" "$DIR"
 cd "$DIR"
-"${GIT[@]}" fetch origin "$SERVE_BASE" "${SERVE_MERGE[@]}" "$ROUTER"
+"${GIT[@]}" fetch origin "$SERVE_BASE" "${SERVE_MERGE[@]}" "$ROUTER" "${ROUTER_MERGE[@]}"
 mkdir -p out
 
 "${GIT[@]}" checkout --detach "origin/$SERVE_BASE"
@@ -31,6 +32,9 @@ done
 cp -fL bazel-bin/loom/src/loom/tools/loom-serve/loom-serve out/
 
 "${GIT[@]}" checkout --detach "origin/$ROUTER"
+for branch in "${ROUTER_MERGE[@]}"; do
+  "${GIT[@]}" merge --no-edit "origin/$branch"
+done
 "$BAZEL" build "${FLAGS[@]}" //loom/src/loom/tools/loom-router:loom-router
 cp -fL bazel-bin/loom/src/loom/tools/loom-router/loom-router out/
 

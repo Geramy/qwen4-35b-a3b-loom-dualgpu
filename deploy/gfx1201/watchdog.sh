@@ -30,6 +30,7 @@ sys.exit(0 if bad else 1)' "${STALL_SECONDS:-900}" "${QUEUE_STALL_SECONDS:-180}"
       cp $S/$r/loom-serve.log $S/$r/loom-serve.$t.log
       curl -s -m 10 "http://127.0.0.1:$port/v1/status" > $S/$r/status.$t.json
       curl -s -m 10 "http://127.0.0.1:$port/metrics" > $S/$r/metrics.$t.txt
+      systemctl --user reset-failed qwen4-serve@$r 2>/dev/null
       systemctl --user restart qwen4-serve@$r
       continue
     fi
@@ -41,6 +42,7 @@ sys.exit(0 if bad else 1)' "${STALL_SECONDS:-900}" "${QUEUE_STALL_SECONDS:-180}"
       curl -s -m 10 "http://127.0.0.1:$port/v1/status" > $S/$r/status.$t.json
       curl -s -m 10 "http://127.0.0.1:$port/metrics" > $S/$r/metrics.$t.txt
       grep -E "^(Vm|Rss)" /proc/$pid/status > $S/$r/memory.$t.txt
+      systemctl --user reset-failed qwen4-serve@$r 2>/dev/null
       systemctl --user restart qwen4-serve@$r
     fi
   done

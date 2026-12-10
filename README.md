@@ -135,7 +135,9 @@ reset or failed send, and `loom-serve-dead-peer-timeout` adds the timeout).
 A release candidate is upstream `main` plus, in this order, #3613 (or
 `loom-serve-row-preemption` once it has a pull request, which contains #3613),
 the three tool pull requests, the three branches without pull requests, and
-#3621 (which contains #3612). `scripts/build_hrx.sh` builds exactly that set.
+#3621 (which contains #3612), with `loom-serve-dead-peer-timeout` merged into the
+router too so it drops clients that vanish. `scripts/build_hrx.sh` builds exactly
+that set.
 
 Set `HRX_REPO` to build from another clone, or `BAZEL` to point at bazelisk.
 

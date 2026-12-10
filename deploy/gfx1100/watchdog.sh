@@ -17,6 +17,7 @@ while true; do
       curl -s -m 10 http://127.0.0.1:8001/v1/status > $S/status.$t.json
       curl -s -m 10 http://127.0.0.1:8001/metrics > $S/metrics.$t.txt
       grep -E "^(Vm|Rss)" /proc/$pid/status > $S/memory.$t.txt
+      systemctl --user reset-failed qwen4-serve 2>/dev/null
       systemctl --user restart qwen4-serve
     fi
   fi
