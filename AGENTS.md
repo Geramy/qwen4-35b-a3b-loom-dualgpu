@@ -55,8 +55,8 @@ systemctl --user enable --now qwen4-serve qwen4-router qwen4-watchdog  # boot st
   `loom-serve-kv-pools-parking` branch at `f00f4bcbcc` or later; earlier builds
   snapshot every prefill epoch to RAM and exhaust host memory on long prompts.
 - `qwen4-watchdog` (`watchdog.sh`) checks loom-serve's resident host memory every
-  30 s; past 40% of host RAM it removes the spill keys from the shard descriptors and
-  restarts the service with parking off, logging to `watchdog.log`.
+  30 s; past 40% of host RAM it saves the status, metrics and memory figures and
+  restarts the service with parking still on, logging to `watchdog.log`.
 - loom-serve listens on `127.0.0.1:8001`; `loom-router` serves
   `0.0.0.0:8000` with the model name `qwen4-35b-a3b`.
 - The first request after a start compiles the program (about 40 s).

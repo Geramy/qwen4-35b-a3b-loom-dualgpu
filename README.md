@@ -74,7 +74,7 @@ On the W7900 host:
 0 and 3 (32 rows, 262,144-token context, MTP drafting, an 18 GiB model pool and
 a 26 GiB K/V pool per card, K/V parked to RAM and disk under pressure) behind
 `loom-router` on port 8000, as model `qwen4-35b-a3b`. `qwen4-watchdog` restarts
-the service with parking off if loom-serve's host memory passes 40% of host RAM. The API
+the service, parking still on, if loom-serve's host memory passes 40% of host RAM. The API
 is OpenAI-compatible:
 
     curl http://HOST:8000/v1/chat/completions -H "Content-Type: application/json" \
