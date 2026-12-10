@@ -114,8 +114,9 @@ func.def public inline @llm_peer_fault(%flags: buffer, %shard: index, %code: i32
 }
 
 // The step's plan as one word: the metadata header (span count, word 1) and,
-// per live span, (first packed token, length, start position, row), each tuple
-// mixed whole so that permuting which row holds which request changes it.
+// per live span, (first packed token, length, start position, row) and its
+// sampling (temperature, seed), each tuple mixed whole so that permuting which
+// row holds which request changes it.
 func.def public inline @llm_peer_plan_digest(%metadata: buffer) -> (i32, i32) {
   %origin = index.constant 0 : offset
   %records_at = index.constant 16 : offset
@@ -136,7 +137,10 @@ func.def public inline @llm_peer_plan_digest(%metadata: buffer) -> (i32, i32) {
     %start = view.load %records[%span, 1] : view<[%capacity]x9xi32> -> i32
     %row = view.load %records[%span, 3] : view<[%capacity]x9xi32> -> i32
     %first = view.load %records[%span, 4] : view<[%capacity]x9xi32> -> i32
-    %term = func.call @llm_peer_mix(%first, %length, %start, %row) : (i32, i32, i32, i32) -> (i32)
+    %temperature = view.load %records[%span, 2] : view<[%capacity]x9xi32> -> i32
+    %seed = view.load %records[%span, 8] : view<[%capacity]x9xi32> -> i32
+    %placement = func.call @llm_peer_mix(%first, %length, %start, %row) : (i32, i32, i32, i32) -> (i32)
+    %term = func.call @llm_peer_mix(%placement, %temperature, %seed, %zero32) : (i32, i32, i32, i32) -> (i32)
     %next = scalar.addi %digest, %term : i32
     scf.yield %next : i32
   }
@@ -439,8 +443,14 @@ kernel.def export("llm_peer_stage") @llm_peer_stage() {
     }
     %bump = scf.select %fresh, %two32, %one32 : i32
     %target = scalar.addi %previous, %bump : i32
-    %sticky = func.call @llm_peer_observe(%flags, %shard, %w_sticky) : (buffer, index, index) -> (i32)
-    %broken = scalar.cmpi ne, %sticky, %zero32 : i32
+    %false = scalar.constant false : i1
+    %c1_slot = index.constant 1 : index
+    %broken = scf.for %slot = [%c0 to %shards step %c1_slot](%any = %false : i1) -> (i1) {
+      %sticky = func.call @llm_peer_observe(%flags, %slot, %w_sticky) : (buffer, index, index) -> (i32)
+      %latched = scalar.cmpi ne, %sticky, %zero32 : i32
+      %either = scalar.ori %any, %latched : i1
+      scf.yield %either : i1
+    }
     %patient = scalar.xori %broken, %true : i1
     // A stage's first run on a card is compiled first, so the cards can start
     // it tens of seconds apart; this wait absorbs that and must not expire.
