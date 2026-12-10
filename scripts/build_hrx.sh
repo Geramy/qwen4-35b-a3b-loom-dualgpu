@@ -9,7 +9,7 @@ REPO=${HRX_REPO:-https://github.com/Geramy/hrx-system.git}
 # r9700-serve holds the conflict resolutions between these branches; merging
 # them on top picks up anything pushed to them since.
 SERVE_BASE=r9700-serve
-SERVE_MERGE=(loom-serve-kv-pools-parking loom-timer-backpressure
+SERVE_MERGE=(loom-serve-kv-pools-parking loom-serve-row-preemption loom-timer-backpressure
   loom-serve-dead-peer-timeout loom-serve-deferred-epoch
   loom-serve-tool-history-fields loom-serve-tool-name-from-call-id)
 ROUTER=loom-router-cancel
