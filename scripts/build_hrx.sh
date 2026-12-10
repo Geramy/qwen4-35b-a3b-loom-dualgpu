@@ -7,7 +7,7 @@ set -euo pipefail
 DIR=${1:-hrx-system}
 REPO=${HRX_REPO:-https://github.com/Geramy/hrx-system.git}
 SERVE_BASE=loom-serve-kv-pools-parking
-SERVE_MERGE=(loom-serve-cancel-on-close loom-serve-tool-history-fields)
+SERVE_MERGE=(loom-serve-cancel-on-close loom-serve-tool-history-fields loom-serve-ring-fault-stop)
 ROUTER=loom-router-cancel
 BAZEL=${BAZEL:-$(command -v bazelisk || command -v bazel || true)}
 [ -n "$BAZEL" ] || { echo "bazelisk not found; set BAZEL=/path/to/bazelisk" >&2; exit 1; }
