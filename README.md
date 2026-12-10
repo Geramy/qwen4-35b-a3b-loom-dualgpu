@@ -111,8 +111,7 @@ merging `loom-serve-kv-pools-parking` alone brings in the whole stack up to it.
 | 9 | #3607 | `loom-serve-ring-checkpoints` | checkpoint controls and resumes on every shard |
 | 10 | #3608 | `loom-serve-kv-eviction` | parking idle histories by size; waking or recomputing by cost |
 | 11 | #3609 | `loom-serve-spill-io-off-owner` | spill file I/O off the ring's owner thread; host bytes charged to the RAM budget |
-| 12 | #3613 | `loom-serve-kv-pools-parking` | a separate K/V pool, ring-wide park agreement, plan comparison and fault stop |
-| 13 | needs a pull request (base #3613) | `loom-serve-row-preemption` | suspending running requests to host memory when a queued prompt needs room |
+| 12 | #3613 | `loom-serve-kv-pools-parking` | a separate K/V pool, ring-wide park agreement, plan comparison and fault stop, and suspending running requests to host memory when a queued prompt needs room |
 
 Independent of the stack, each against `main`:
 
@@ -132,9 +131,8 @@ request of its own. Not needed by the service: #3553 (documentation), #3566
 (analysis tools). Superseded: #3620 (closed; upstream main now cancels on a
 reset or failed send, and `loom-serve-dead-peer-timeout` adds the timeout).
 
-A release candidate is upstream `main` plus, in this order, #3613 (or
-`loom-serve-row-preemption` once it has a pull request, which contains #3613),
-the three tool pull requests, the three branches without pull requests, and
+A release candidate is upstream `main` plus, in this order, #3613, the three
+tool pull requests, the three branches without pull requests, and
 #3621 (which contains #3612), with `loom-serve-dead-peer-timeout` merged into the
 router too so it drops clients that vanish. `scripts/build_hrx.sh` builds exactly
 that set.
