@@ -24,6 +24,15 @@ with `harness/bench.py` (best of two runs per level; prefill is the median of
 three 1,667-token prompts). `harness/golden.py` passes on both replicas, and the
 two replicas' serial answers are identical.
 
+R9700 on 2026-12-10, after the parking, preemption and ring-agreement branches
+and the program's sampling digest (pair a, `harness/bench.py` at 1, 8 and 32
+streams, two runs per program): 264.1-275.0 tokens/s at one stream,
+607.6-630.6 at eight, 819.8-837.8 at thirty-two, prefill 7,450-8,449. The
+previous program measured 266.6-280.7, 607.2-641.6, 833.2-842.3 and
+7,111-8,503 in the same session, so the program change costs nothing
+measurable; the drop at thirty-two streams against 2026-12-09 (1,252.8) is
+not explained yet.
+
 Q4_K_M, 32 rows, 8k context, `loom-serve` built by `scripts/build_hrx.sh`,
 measured 2026-12-08 with `harness/bench.py`, before the per-card K/V and the
 262,144-token context below (those change no arithmetic at short context).
@@ -40,8 +49,28 @@ layout): for example 8 conversations at 262k, 32 at 65k, or 16 at 16k plus 4 at
 and 2,274 at 137k.
 
 When the pool is full, the oldest idle conversation is parked to host memory,
-and to disk once its RAM budget (35% of host memory) is used; it is restored, not recomputed,
-when it returns. Nothing is parked while the pool has room.
+and to disk once its RAM budget is used; it is restored, not recomputed, when it
+returns. Nothing is parked while the pool has room. If parking idle
+conversations cannot make room for a queued prompt, the youngest running
+request is suspended to host memory (and on to disk the same way) and resumed
+once room returns. Both cards of a pair park, suspend and resume the same
+conversations at the same step.
+
+The RAM budget is per card: on the R9700 host each card's shard parks up to 20%
+of host memory and 7.5% of disk, so a replica uses at most 40% and 15%; the
+W7900 replica parks up to 35% of host memory.
+
+A request is cancelled when its client's connection is closed (a reset or a
+failed send) or times out (20 s of unanswered TCP keepalive). End of input is
+not a disconnect: a client that half-closes still gets its answer.
+
+The two cards of a pair compare every step's plan, including each request's
+sampling, on the host and on the device. A pair whose cards disagree stops with
+an error instead of answering; `qwen4-watchdog` saves its status and metrics and
+restarts it. On 2026-12-10, 16 coding agents per pair with prompts of 60-105k
+tokens (about 1.25 million tokens of K/V against an 818k-token pool) completed
+32 of 32 with no errors, 100-127 suspensions per pair matched on both cards,
+and stopping a replica with 45.7 GB parked took 4.3 s.
 
 ## Building loom-serve and loom-router
 
@@ -53,9 +82,14 @@ program needs and builds both tools. It needs git, `bazelisk` and `lld`.
 
 | branch on [Geramy/hrx-system](https://github.com/Geramy/hrx-system) | adds |
 |---|---|
-| `loom-serve-kv-pools-parking` | the two-card ring (`loom.shards`, `loom.shard`), separate model and K/V pools, K/V parking to RAM and disk under pool pressure |
-| `loom-serve-cancel-on-close` | stops generation when the client disconnects |
-| `loom-router-cancel` | `loom-router`, forwarding client disconnects to the replica |
+| `r9700-serve` | the base: upstream main with the ring stack merged |
+| `loom-serve-kv-pools-parking` | the two-card ring (`loom.shards`, `loom.shard`), separate model and K/V pools, K/V parking to RAM and disk under pool pressure, ring-wide park agreement, plan comparison and fault stop |
+| `loom-serve-row-preemption` | suspending running requests to host memory when a queued prompt needs K/V room |
+| `loom-timer-backpressure` | arming host timers through the poll owner, so a burst of disconnects cannot exhaust the submission queue |
+| `loom-serve-dead-peer-timeout` | TCP keepalive and a 20 s user timeout on accepted connections |
+| `loom-serve-deferred-epoch` | retrying an epoch whose residency admission is deferred instead of failing it |
+| `loom-serve-tool-history-fields`, `loom-serve-tool-name-from-call-id` | tool-call fields in conversation history, and tool names recovered from call ids |
+| `loom-router-cancel` | `loom-router`, resetting its replica connection when a client goes away |
 
 Set `HRX_REPO` to build from another clone, or `BAZEL` to point at bazelisk.
 
@@ -74,7 +108,10 @@ On the W7900 host:
 0 and 3 (32 rows, 262,144-token context, MTP drafting, an 18 GiB model pool and
 a 26 GiB K/V pool per card, K/V parked to RAM and disk under pressure) behind
 `loom-router` on port 8000, as model `qwen4-35b-a3b`. `qwen4-watchdog` restarts
-the service, parking still on, if loom-serve's host memory passes 40% of host RAM. The API
+the service, parking still on, if loom-serve's host memory passes 40% of host RAM;
+on the R9700 host it also restarts a replica whose shard has failed or stalled
+(a request running 15 minutes, or a queue waiting 3 minutes with nothing
+running), or whose memory passes 46%. The API
 is OpenAI-compatible:
 
     curl http://HOST:8000/v1/chat/completions -H "Content-Type: application/json" \
