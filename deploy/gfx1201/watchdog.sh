@@ -1,7 +1,8 @@
 #!/bin/bash
 # Every 30 s, per replica: restart it if any shard reports a failed registration or
 # phase (a ring whose peer died emits garbage until restarted) or a request running
-# longer than STALL_SECONDS (default 900; a wedged ring never finishes one), and restart it with
+# longer than STALL_SECONDS (default 900; a wedged ring never finishes one) or a
+# queue that waited QUEUE_STALL_SECONDS (default 180) with nothing running, and restart it with
 # K/V parking off if its loom-serve's resident host memory passes LIMIT_PERCENT of
 # host RAM (default 46: each replica parks up to 40% of RAM and the process needs a few GB besides).
 set -u
@@ -15,10 +16,13 @@ while true; do
     port=$(sed -n 's/^PORT=//p' $S/$r/env)
     if why=$(curl -s -m 10 "http://127.0.0.1:$port/v1/status" | python3 -I -c 'import json,sys
 d=json.load(sys.stdin)["data"]
-stall=float(sys.argv[1])
-bad=[m for m in d if m["loom"].get("registration")=="failed" or (m["loom"].get("status") or {}).get("phase")=="failed" or ((m["loom"].get("status") or {}).get("active_requests") or 0) and ((m["loom"].get("status") or {}).get("oldest_active_age_seconds") or 0) > stall]
-print("; ".join(m["id"]+" "+m["loom"].get("registration","")+"/"+str((m["loom"].get("status") or {}).get("phase"))+" active "+str((m["loom"].get("status") or {}).get("active_requests"))+" oldest "+str(round((m["loom"].get("status") or {}).get("oldest_active_age_seconds") or 0))+"s "+json.dumps((m["loom"].get("error") or {}).get("message","")) for m in d))
-sys.exit(0 if bad else 1)' "${STALL_SECONDS:-900}" 2>/dev/null); then
+stall=float(sys.argv[1]); queue_stall=float(sys.argv[2])
+def st(m): return m["loom"].get("status") or {}
+bad=[m for m in d if m["loom"].get("registration")=="failed" or st(m).get("phase")=="failed"
+     or (st(m).get("active_requests") or 0) and (st(m).get("oldest_active_age_seconds") or 0) > stall
+     or (st(m).get("queued_requests") or 0) and not st(m).get("active_requests") and (st(m).get("oldest_queued_age_seconds") or 0) > queue_stall]
+print("; ".join(m["id"]+" "+m["loom"].get("registration","")+"/"+str((m["loom"].get("status") or {}).get("phase"))+" active "+str(st(m).get("active_requests"))+" oldest "+str(round(st(m).get("oldest_active_age_seconds") or 0))+"s queued "+str(st(m).get("queued_requests"))+" oldest "+str(round(st(m).get("oldest_queued_age_seconds") or 0))+"s "+json.dumps((m["loom"].get("error") or {}).get("message","")) for m in d))
+sys.exit(0 if bad else 1)' "${STALL_SECONDS:-900}" "${QUEUE_STALL_SECONDS:-180}" 2>/dev/null); then
       echo "$(date -Is) replica $r has a failed or stalled shard; restarting: $why" >> $S/watchdog.log
       cp $S/$r/loom-serve.log $S/$r/loom-serve.$(date +%Y%m%dT%H%M%S).log
       systemctl --user restart qwen4-serve@$r
