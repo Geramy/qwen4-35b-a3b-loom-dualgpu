@@ -30,8 +30,14 @@ streams, two runs per program): 264.1-275.0 tokens/s at one stream,
 607.6-630.6 at eight, 819.8-837.8 at thirty-two, prefill 7,450-8,449. The
 previous program measured 266.6-280.7, 607.2-641.6, 833.2-842.3 and
 7,111-8,503 in the same session, so the program change costs nothing
-measurable; the drop at thirty-two streams against 2026-12-09 (1,252.8) is
-not explained yet.
+measurable. Freshly started, best of two at 1, 2, 4, 8, 16 and 32 streams, the
+current build measured 275.1, 257.9, 402.4, 611.2, 863.6 and 836.2, prefill
+8,353.5; the 2026-12-09 build, measured the same way right before it, 286.5,
+262.3, 399.7, 619.1, 869.6 and 853.0, prefill 8,450.7. The 2026-12-09 table
+above no longer reproduces with its own build on this host (853.0 against
+1,252.8 at thirty-two streams); that drift is not explained. A replica still
+holding the parked K/V of a long load measures lower again (prefill about
+6,060).
 
 Q4_K_M, 32 rows, 8k context, `loom-serve` built by `scripts/build_hrx.sh`,
 measured 2026-12-08 with `harness/bench.py`, before the per-card K/V and the
