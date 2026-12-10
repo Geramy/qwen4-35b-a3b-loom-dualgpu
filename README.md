@@ -39,18 +39,33 @@ above no longer reproduces with its own build on this host (853.0 against
 holding the parked K/V of a long load measures lower again (prefill about
 6,060).
 
-Q4_K_M, 32 rows, 8k context, `loom-serve` built by `scripts/build_hrx.sh`,
+W7900: Q4_K_M, 32 rows, 8k context, `loom-serve` built by `scripts/build_hrx.sh`,
 measured 2026-12-08 with `harness/bench.py`, before the per-card K/V and the
 262,144-token context below (those change no arithmetic at short context).
+
+W7900 on 2026-12-10 with the current serve build and `deploy/gfx1100` (one run
+each, `harness/bench.py`): 328.6 tokens/s at one stream, 779.8 at eight, 1,402.3
+at thirty-two, prefill 8,518. The 2026-12-08 build measured 315.0, 746.0,
+1,404.0 and 8,589 the same way in the same session. `harness/golden.py` passes
+with serial answers identical to the 2026-12-08 reference. Under
+`harness/kvtest.py` with 32 users at 60-100k tokens (2.59 million prompt
+tokens against a 1.87-million-token pool), 29 of 32 answered correctly on both
+turns with no foreign answers, 37 suspensions and 37 resumes matched on both
+cards, and 2,505,791 of 2,592,234 second-turn tokens came from cache; the
+other 3 were cut by `loom-router`'s then-default 600 s inactivity limit while
+queued, which `deploy/gfx1100/router.json` now raises to 30 minutes.
 
 ## Context and K/V
 
 Each conversation can hold up to **262,144 tokens**. Each card stores only its
 own attention head's K/V and its own half of the recurrent state, 12,288 bytes
-of K/V per token including the draft layer. With the 26 GiB K/V pool per card
-the pair holds about 2.08 million tokens at once (derived from the storage
-layout): for example 8 conversations at 262k, 32 at 65k, or 16 at 16k plus 4 at
-200k, since conversations share one pool. Recall was checked by needle at
+of K/V per token including the draft layer. On the W7900 the 24 GiB K/V pool
+per card holds 1,867,408 tokens at 32 rows (as reported by loom-serve): for
+example 7 conversations at 262k, 28 at 65k, or 16 at 16k plus 4 at 200k, since
+conversations share one pool. The model pool needs its 18 GiB cap (both the
+2026-12-08 and current builds refuse requests below 17.875 GiB), and 24 GiB
+keeps about 2.9 GB of VRAM free per card with the model pool full; under load
+the cards peaked at 45.37 of 48.30 GB. Recall was checked by needle at
 68,345, 136,515 and 214,606 prompt tokens; prefill runs at 4,882 tokens/s at 34k
 and 2,274 at 137k.
 
@@ -63,8 +78,9 @@ once room returns. Both cards of a pair park, suspend and resume the same
 conversations at the same step.
 
 The RAM budget is per card: on the R9700 host each card's shard parks up to 20%
-of host memory and 7.5% of disk, so a replica uses at most 40% and 15%; the
-W7900 replica parks up to 35% of host memory.
+of host memory and 7.5% of disk, so a replica uses at most 40% and 15%; on the
+W7900 host each shard parks up to 20% of host memory and 25% of disk, 40% and
+50% for the replica.
 
 A request is cancelled when its client's connection is closed (a reset or a
 failed send) or times out (20 s of unanswered TCP keepalive). End of input is
@@ -152,12 +168,12 @@ On the W7900 host:
 `WEIGHTS_DIR` holds the GGUF files and `tokenizer.json` named in
 `package/model.json.lock`. The service runs one tensor-parallel replica on GPUs
 0 and 3 (32 rows, 262,144-token context, MTP drafting, an 18 GiB model pool and
-a 26 GiB K/V pool per card, K/V parked to RAM and disk under pressure) behind
-`loom-router` on port 8000, as model `qwen4-35b-a3b`. `qwen4-watchdog` restarts
-the service, parking still on, if loom-serve's host memory passes 40% of host RAM;
-on the R9700 host it also restarts a replica whose shard has failed or stalled
-(a request running 15 minutes, or a queue waiting 3 minutes with nothing
-running), or whose memory passes 46%. The API
+a 24 GiB K/V pool per card, K/V parked to RAM and disk under pressure) behind
+`loom-router` on port 8000, as model `qwen4-35b-a3b`. On both hosts
+`qwen4-watchdog` restarts a replica, parking still on, whose shard has failed or
+stalled (a request running 15 minutes, or a queue waiting 3 minutes with nothing
+running) or whose loom-serve passes 46% of host RAM, saving its log, status and
+metrics first. The watchdog needs `curl`. The API
 is OpenAI-compatible:
 
     curl http://HOST:8000/v1/chat/completions -H "Content-Type: application/json" \

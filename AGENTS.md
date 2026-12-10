@@ -27,8 +27,8 @@ K/V pools, K/V parking to RAM and disk, cancel on disconnect, and the router.
 
 ## Build, install and run
 
-On a Linux host with two gfx1100 cards, ROCm's amdgpu driver, git, `bazelisk`
-and `lld`:
+On a Linux host with two gfx1100 cards, ROCm's amdgpu driver, git, `bazelisk`,
+`lld` and `curl`:
 
 ```
 git clone git@github.com:Geramy/qwen4-35b-a3b-loom-dualgpu.git
@@ -47,16 +47,21 @@ systemctl --user enable --now qwen4-serve qwen4-router qwen4-watchdog  # boot st
   the descriptors, the K/V spill directory, the watchdog and the three user
   units.
 - `deploy/gfx1100/devices.json` pins the cards (`amdgpu://0` and `amdgpu://3`)
-  and the pools: an 18 GiB elastic model pool, a 26 GiB fixed K/V pool and an
-  uncached ring pool per card.
+  and the pools: an 18 GiB elastic model pool, a 24 GiB fixed K/V pool and an
+  uncached ring pool per card. The model pool cannot shrink (requests are refused
+  below 17.875 GiB) and the K/V pool cannot grow without leaving under 2.9 GB of
+  VRAM free per card when the model pool is full.
 - `deploy-s0.json`/`deploy-s1.json` are the two shards: 32 rows, 262,144-token
-  context (the program's maximum), MTP drafting. K/V is parked to RAM (35% of host memory),
-  then disk, only when the K/V pool needs room. This needs the
-  `loom-serve-kv-pools-parking` branch at `f00f4bcbcc` or later; earlier builds
-  snapshot every prefill epoch to RAM and exhaust host memory on long prompts.
-- `qwen4-watchdog` (`watchdog.sh`) checks loom-serve's resident host memory every
-  30 s; past 40% of host RAM it saves the status, metrics and memory figures and
-  restarts the service with parking still on, logging to `watchdog.log`.
+  context (the program's maximum), MTP drafting. K/V is parked to RAM, then disk,
+  only when the K/V pool needs room. The budgets apply per shard: 20% of host
+  memory and 25% of disk each, 40% and 50% for the replica.
+- `qwen4-watchdog` (`watchdog.sh`) checks the replica every 30 s and restarts it,
+  parking still on, if a shard reports a failed registration or phase, a request
+  runs 15 minutes, a queue waits 3 minutes with nothing running, or loom-serve
+  passes 46% of host RAM. It saves the log, status and metrics first and logs to
+  `watchdog.log`.
+- `router.json` raises `loom-router`'s inactivity limit to 30 minutes; at the
+  600 s default, long prompts queued behind a full pool were cut off.
 - loom-serve listens on `127.0.0.1:8001`; `loom-router` serves
   `0.0.0.0:8000` with the model name `qwen4-35b-a3b`.
 - The first request after a start compiles the program (about 40 s).
