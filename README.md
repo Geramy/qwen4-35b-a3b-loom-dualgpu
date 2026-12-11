@@ -78,6 +78,15 @@ tokens (about 1.25 million tokens of K/V against an 818k-token pool) completed
 32 of 32 with no errors, 100-127 suspensions per pair matched on both cards,
 and stopping a replica with 45.7 GB parked took 4.3 s.
 
+Both cards also agree on where a request starts and on the step at which a row
+enters the batch: each card records the position it would resume from, and if
+the cards hold different histories for a conversation both replay it from the
+first token rather than answer from different contexts. A request is never
+refused for this. On 2026-12-11 the same 32-agent load completed 32 of 32 with
+no errors, 128 and 139 suspensions matched, peak host memory 40.5 and 47.7 GiB
+per replica against the watchdog's 51.2 GiB restart line, and afterwards both
+cards of each pair held identical pools, host snapshots and spill files.
+
 ## Building loom-serve and loom-router
 
 `scripts/build_hrx.sh` clones hrx-system, merges the pull-request branches this
@@ -111,7 +120,7 @@ merging `loom-serve-kv-pools-parking` alone brings in the whole stack up to it.
 | 9 | #3607 | `loom-serve-ring-checkpoints` | checkpoint controls and resumes on every shard |
 | 10 | #3608 | `loom-serve-kv-eviction` | parking idle histories by size; waking or recomputing by cost |
 | 11 | #3609 | `loom-serve-spill-io-off-owner` | spill file I/O off the ring's owner thread; host bytes charged to the RAM budget |
-| 12 | #3613 | `loom-serve-kv-pools-parking` | a separate K/V pool, ring-wide park agreement, plan comparison and fault stop, and suspending running requests to host memory when a queued prompt needs room |
+| 12 | #3613 | `loom-serve-kv-pools-parking` | a separate K/V pool, ring-wide park agreement, plan comparison and fault stop, suspending running requests to host memory when a queued prompt needs room, and ring agreement on each request's start and on the step a row enters the batch |
 
 Independent of the stack, each against `main`:
 
@@ -120,9 +129,8 @@ Independent of the stack, each against `main`:
 | #3551 | `loom-serve-tool-args-object` | JSON-object tool call arguments in chat history |
 | #3552 | `loom-serve-tool-call-type-default` | defaulting the tool call type to function |
 | #3554 | `loom-serve-tool-name-from-call-id` | tool messages named after their call |
-| needs a pull request | `loom-timer-backpressure` | arming host timers through the poll owner, so a burst of disconnects cannot exhaust the submission queue |
+| needs a pull request | `loom-serve-error-on-end` | answering a request that ends inside the service (model failure, cancel by the ring, failed resume) with a JSON error instead of closing the connection with nothing written |
 | local only, not upstreamed | `loom-serve-dead-peer-timeout` | TCP keepalive and a 20 s user timeout on accepted connections (upstream fixes this in its own pull request) |
-| needs a pull request | `loom-serve-deferred-epoch` | retrying an epoch whose residency admission is deferred instead of failing it |
 | #3612 | `loom-router` | `loom-router` |
 | #3621 (base #3612) | `loom-router-cancel` | resetting the replica connection when a router client goes away |
 
@@ -130,12 +138,21 @@ Independent of the stack, each against `main`:
 request of its own. Not needed by the service: #3553 (documentation), #3566
 (analysis tools). Superseded: #3620 (closed; upstream main now cancels on a
 reset or failed send, and `loom-serve-dead-peer-timeout` adds the timeout).
+Landed upstream in their own form, so no pull request is needed:
+`loom-timer-backpressure` (#3724) and `loom-serve-deferred-epoch` (upstream's
+residency admission retries a deferred epoch); both branches now equal `main`.
 
 A release candidate is upstream `main` plus, in this order, #3613, the three
-tool pull requests, the two branches that need pull requests, and #3621 (which
-contains #3612). `scripts/build_hrx.sh` builds that set and adds
-`loom-serve-dead-peer-timeout` to both loom-serve and the router, so they drop
-clients that vanish; that branch stays local to this deployment.
+tool pull requests, `loom-serve-error-on-end`, and #3621 (which contains
+#3612), with `loom-serve-dead-peer-timeout` added to both loom-serve and the
+router so they drop clients that vanish; that branch stays local to this
+deployment. `scripts/build_hrx.sh` builds the set now in production: the same
+minus `loom-serve-error-on-end`, which joins it once it has passed on the GPUs,
+plus the two branches that landed upstream (merging them changes nothing).
+
+On a ring, `/v1/completions` (raw text) answers 501: a ring copies only the
+chat request to the peer card, so the two cards could not agree on a raw
+completion. `/v1/chat/completions` is unaffected.
 
 Set `HRX_REPO` to build from another clone, or `BAZEL` to point at bazelisk.
 
@@ -164,6 +181,34 @@ is OpenAI-compatible:
       -d '{"model":"qwen4-35b-a3b","messages":[{"role":"user","content":"Hello"}],"stream":true}'
 
 `AGENTS.md` has the full build, install and run steps.
+
+### Sampling
+
+The program reads `temperature`, `top_p`, `top_k` and `seed`. A request that
+omits them samples greedily (temperature 0, `top_k` up to 64 candidates).
+`min_p`, `presence_penalty`, `frequency_penalty` and `repetition_penalty` are
+currently ignored without an error, and `reasoning_effort` `low` and `high`
+render the same prompt; `medium` is not recognised. Agent clients should send
+their sampling settings explicitly.
+
+## Known issues
+
+- **Agent tool-call loops.** Coding agents can repeat the same tool calls turn
+  after turn. Replays of two looping sessions at temperature 0 give the same
+  output cold, from cache and resumed, so cached state is not the cause; at the
+  client's settings (temperature 0.6, `top_p` 0.95, `top_k` 20) 3-5 of 10
+  sampled next turns re-ran a command already run. The R9700 build has no
+  recorded run of the reference-implementation gates (`package/README.md`),
+  including the tool-calling one. The prompt rendering, sampling defaults and
+  penalties are being fixed in the program.
+- **Connections closed without a response.** When a non-streaming request ends
+  inside the service, upstream's HTTP consumer closes the connection with
+  nothing written; clients see a disconnect. `loom-serve-error-on-end` answers
+  with a JSON 503 or 500 instead.
+- **Continuations re-prefill their history on a parking ring.** A conversation
+  that grows by one turn and carries no session tag can miss its cached
+  history: one turn with 41,463 tokens cached reused 2,048 of them and took
+  7.9 s, where the same request fully cached took 1.7 s.
 
 ## Layout
 
