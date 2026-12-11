@@ -273,12 +273,14 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %maximum, %span_capacity = scf.for %i = [%c0 to %count step %c1](%previous = %c0_i64 : i64, %previous_spans = %c0_i64 : i64) -> (i64, i64) {
     %tokens = view.load %shape_view[%i, 0] : view<[%count]x2xi64> -> i64
     %spans = view.load %shape_view[%i, 1] : view<[%count]x2xi64> -> i64
+    // An epoch holds at most one span per resident row, so wider catalog shapes are never selected.
+    %stage_spans = scalar.minui %spans, %rows : i64
     %tag = index.cast %i : index to i64
     %stage = func.call @stage(%root, %tag) : (buffer, i64) -> (i32)
     func.call @config_i64(%stage, %context_key, %context) : (i32, buffer, i64)
     func.call @config_i64(%stage, %pool_key, %pool) : (i32, buffer, i64)
     func.call @config_i64(%stage, %tokens_key, %tokens) : (i32, buffer, i64)
-    func.call @config_i64(%stage, %spans_key, %spans) : (i32, buffer, i64)
+    func.call @config_i64(%stage, %spans_key, %stage_spans) : (i32, buffer, i64)
     func.call @config_i64(%stage, %shards_key, %shards) : (i32, buffer, i64)
     func.call @config_i64(%stage, %shard_key, %shard) : (i32, buffer, i64)
     func.call @config_i64(%stage, %ring_rows_key, %ring_rows) : (i32, buffer, i64)
@@ -303,7 +305,8 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
     %propose_root = global.load @propose_root : buffer
     %epoch_spans_key = global.load @epoch_spans_key : buffer
     %epoch_tokens_key = global.load @epoch_tokens_key : buffer
-    %span32 = scalar.trunci %span_capacity : i64 to i32
+    %propose_spans = scalar.minui %span_capacity, %rows : i64
+    %span32 = scalar.trunci %propose_spans : i64 to i32
     %one32 = scalar.constant 1 : i32
     %bits32 = scalar.constant 32 : i32
     %below = scalar.subi %span32, %one32 : i32
@@ -345,12 +348,13 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
     scf.for %i = [%c0 to %count step %c1] {
       %tokens = view.load %shape_view[%i, 0] : view<[%count]x2xi64> -> i64
       %spans = view.load %shape_view[%i, 1] : view<[%count]x2xi64> -> i64
+      %stage_spans = scalar.minui %spans, %rows : i64
       %tag = index.cast %i : index to i64
       %vstage = func.call @stage(%verify_root, %tag) : (buffer, i64) -> (i32)
       func.call @config_i64(%vstage, %context_key, %context) : (i32, buffer, i64)
       func.call @config_i64(%vstage, %pool_key, %pool) : (i32, buffer, i64)
       func.call @config_i64(%vstage, %tokens_key, %tokens) : (i32, buffer, i64)
-      func.call @config_i64(%vstage, %spans_key, %spans) : (i32, buffer, i64)
+      func.call @config_i64(%vstage, %spans_key, %stage_spans) : (i32, buffer, i64)
       func.call @config_i64(%vstage, %width_key, %width) : (i32, buffer, i64)
       func.call @config_i64(%vstage, %gated_key, %gated_off) : (i32, buffer, i64)
       func.call @config_i64(%vstage, %shards_key, %shards) : (i32, buffer, i64)
@@ -362,7 +366,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
       func.call @config_i64(%wstage, %context_key, %context) : (i32, buffer, i64)
       func.call @config_i64(%wstage, %pool_key, %pool) : (i32, buffer, i64)
       func.call @config_i64(%wstage, %tokens_key, %tokens) : (i32, buffer, i64)
-      func.call @config_i64(%wstage, %spans_key, %spans) : (i32, buffer, i64)
+      func.call @config_i64(%wstage, %spans_key, %stage_spans) : (i32, buffer, i64)
       %wstage_b0 = scalar.constant 0 : i32
       func.call @parameter(%wstage, %wstage_b0, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
       %wstage_b1 = scalar.constant 1 : i32
