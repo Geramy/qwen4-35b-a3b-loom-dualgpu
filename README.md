@@ -129,9 +129,12 @@ program needs and builds both tools. It needs git, `bazelisk` and `lld`.
     scripts/build_hrx.sh ~/hrx-system
     ls ~/hrx-system/out          # loom-serve  loom-router
 
-`r9700-serve` on [Geramy/hrx-system](https://github.com/Geramy/hrx-system) is
-the integration branch the build starts from: upstream main with everything
-below merged. The build then merges the branches named in the script on top.
+`w7900-serve` on [Geramy/hrx-system](https://github.com/Geramy/hrx-system) is
+the integration branch the build starts from on this `w7900-deploy` branch:
+the `r9700-serve` commit (`3741331fb1`) validated on the W7900 pair, upstream
+main with everything below merged. `SERVE_BASE=r9700-serve scripts/build_hrx.sh`
+builds from the R9700's branch instead. The build then merges the branches
+named in the script on top.
 
 ### Building a release candidate
 

@@ -6,9 +6,10 @@ set -euo pipefail
 
 DIR=${1:-hrx-system}
 REPO=${HRX_REPO:-https://github.com/Geramy/hrx-system.git}
-# r9700-serve holds the conflict resolutions between these branches; merging
-# them on top picks up anything pushed to them since.
-SERVE_BASE=r9700-serve
+# The serve base holds the conflict resolutions between these branches; merging
+# them on top picks up anything pushed to them since. w7900-serve is the commit
+# validated on the W7900 pair; SERVE_BASE=r9700-serve builds the R9700's.
+SERVE_BASE=${SERVE_BASE:-w7900-serve}
 SERVE_MERGE=(loom-serve-kv-pools-parking loom-timer-backpressure
   loom-serve-dead-peer-timeout loom-serve-deferred-epoch
   loom-serve-tool-history-fields loom-serve-tool-name-from-call-id)
