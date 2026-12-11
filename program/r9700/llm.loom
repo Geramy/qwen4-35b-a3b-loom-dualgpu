@@ -78272,12 +78272,71 @@ kernel.def export("g_spec_rmsnorm") @g_spec_rmsnorm(%tokens: index) {
 }
 
 
-// Gated delta-net replay inputs: [layer][token][qkv C | alpha HV | beta HV] f32.
+// Replay slot of a speculative token: its span's speculative ordinal x width + its position in the span.
+// Capture counts the speculative spans before its own in the epoch plan; restore reads the replay plan,
+// which holds only the speculative spans, in that order.
+func.def inline @g_gdn_replay_slot(%metadata: buffer, %info: buffer, %tokens: index, %spans: index, %span_width: index, %slots: index, %token: index, %ordinal: i1) -> (i1, index) {
+  %zero = index.constant 0 : offset
+  %c16 = index.constant 16 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c0_i32 = scalar.constant 0 : i32
+  %c4_i32 = scalar.constant 4 : i32
+  %true = scalar.constant true : i1
+  %false = scalar.constant false : i1
+  %info_view = buffer.view %info[%zero] : buffer -> view<[%tokens]x4xi32>
+  %live32 = view.load %info_view[%token, 2] : view<[%tokens]x4xi32> -> i32
+  %span32 = view.load %info_view[%token, 3] : view<[%tokens]x4xi32> -> i32
+  %live = scalar.cmpi ne, %live32, %c0_i32 : i32
+  %has, %slot = scf.if %live -> (i1, index) {
+    %span_b = scalar.assume %span32 [range(%span32, 0, 8191)] : i32
+    %span_i = index.cast %span_b : i32 to index
+    %span = index.assume %span_i [lt(%span_i, %spans)] : index
+    %packets = buffer.view %metadata[%c16] : buffer -> view<[%spans]x9xi32>
+    %flags = view.load %packets[%span, 6] : view<[%spans]x9xi32> -> i32
+    %spec_bits = scalar.andi %flags, %c4_i32 : i32
+    %spec_flag = scalar.cmpi ne, %spec_bits, %c0_i32 : i32
+    %spec = scf.select %ordinal, %spec_flag, %true : i1
+    %prior = scf.if %ordinal -> (index) {
+      %counted = scf.for %s = [%c0 to %span step %c1](%acc = %c0 : index) -> (index) {
+        %sb = index.assume %s [lt(%s, %spans)] : index
+        %f = view.load %packets[%sb, 6] : view<[%spans]x9xi32> -> i32
+        %fb = scalar.andi %f, %c4_i32 : i32
+        %fs = scalar.cmpi ne, %fb, %c0_i32 : i32
+        %inc = scf.select %fs, %c1, %c0 : index
+        %next = index.add %acc, %inc : index
+        scf.yield %next : index
+      }
+      scf.yield %counted : index
+    } else {
+      scf.yield %span : index
+    }
+    %cursor32 = view.load %packets[%span, 4] : view<[%spans]x9xi32> -> i32
+    %cursor_b = scalar.assume %cursor32 [range(%cursor32, 0, 8191)] : i32
+    %cursor = index.cast %cursor_b : i32 to index
+    %after = index.cmp uge, %token, %cursor : index
+    %rel = index.sub %token, %cursor : index
+    %within = index.cmp ult, %rel, %span_width : index
+    %base = index.mul %prior, %span_width : index
+    %at = index.add %base, %rel : index
+    %fits = index.cmp ult, %at, %slots : index
+    %inside = scalar.andi %after, %within : i1
+    %placed = scalar.andi %inside, %fits : i1
+    %ok = scalar.andi %spec, %placed : i1
+    scf.yield %ok, %at : i1, index
+  } else {
+    scf.yield %false, %c0 : i1, index
+  }
+  func.return %has, %slot : i1, index
+}
+
+
+// Gated delta-net replay inputs of speculative tokens: [layer][slot][qkv C | alpha HV | beta HV] f32.
 kernel.def export("g_gdn_capture") @g_gdn_capture(%tokens: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
-} launch(%tokens_arg: index, %layer_arg: index, %qkv: buffer, %alpha: buffer, %beta: buffer, %capture: buffer) {
+} launch(%tokens_arg: index, %layer_arg: index, %spans_arg: index, %width_arg: index, %metadata: buffer, %info: buffer, %qkv: buffer, %alpha: buffer, %beta: buffer, %capture: buffer) {
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
   %layer = index.assume %layer_arg [range(%layer_arg, 0, 29)] : index
   %token_id = kernel.workgroup.id<x> : index
@@ -78288,10 +78347,17 @@ kernel.def export("g_gdn_capture") @g_gdn_capture(%tokens: index) {
   %c256 = index.constant 256 : index
   %width = index.constant 8256 : index
   %layers = index.constant 30 : index
-  %plane = index.mul %tokens, %width : index
+  %spans = index.assume %spans_arg [range(%spans_arg, 1, 8192)] : index
+  %span_width = index.assume %width_arg [range(%width_arg, 1, 8)] : index
+  %span_slots = index.mul %spans, %span_width : index
+  %slots = index.min %span_slots, %tokens : index
+  %ordinal = scalar.constant true : i1
+  %has, %slot = func.call @g_gdn_replay_slot(%metadata, %info, %tokens, %spans, %span_width, %slots, %token, %ordinal) : (buffer, buffer, index, index, index, index, index, i1) -> (i1, index)
+  scf.if %has {
+  %plane = index.mul %slots, %width : index
   %cap_rows = index.mul %plane, %layers : index
   %layer_base = index.mul %layer, %plane : index
-  %token_base = index.mul %token, %width : index
+  %token_base = index.mul %slot, %width : index
   %row_base = index.add %layer_base, %token_base : index
   %cap_v = buffer.view %capture[%zero] : buffer -> view<[%cap_rows]xf32>
   %qkv_v = buffer.view %qkv[%zero] : buffer -> view<[%tokens]x8192xf32>
@@ -78327,16 +78393,17 @@ kernel.def export("g_gdn_capture") @g_gdn_capture(%tokens: index) {
     %v = view.load %beta_v[%token, %c] : view<[%tokens]x32xf32> -> f32
     view.store %v, %cap_v[%cc] : f32, view<[%cap_rows]xf32>
   }
+  }
   kernel.return
 }
 
 
-// Gated delta-net replay inputs: [layer][token][qkv C | alpha HV | beta HV] f32.
+// Gated delta-net replay inputs of speculative tokens: [layer][slot][qkv C | alpha HV | beta HV] f32.
 kernel.def export("g_gdn_restore") @g_gdn_restore(%tokens: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
-} launch(%tokens_arg: index, %layer_arg: index, %qkv: buffer, %alpha: buffer, %beta: buffer, %capture: buffer) {
+} launch(%tokens_arg: index, %layer_arg: index, %spans_arg: index, %width_arg: index, %metadata: buffer, %info: buffer, %qkv: buffer, %alpha: buffer, %beta: buffer, %capture: buffer) {
   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
   %layer = index.assume %layer_arg [range(%layer_arg, 0, 29)] : index
   %token_id = kernel.workgroup.id<x> : index
@@ -78347,10 +78414,17 @@ kernel.def export("g_gdn_restore") @g_gdn_restore(%tokens: index) {
   %c256 = index.constant 256 : index
   %width = index.constant 8256 : index
   %layers = index.constant 30 : index
-  %plane = index.mul %tokens, %width : index
+  %spans = index.assume %spans_arg [range(%spans_arg, 1, 8192)] : index
+  %span_width = index.assume %width_arg [range(%width_arg, 1, 8)] : index
+  %span_slots = index.mul %spans, %span_width : index
+  %slots = index.min %span_slots, %tokens : index
+  %ordinal = scalar.constant false : i1
+  %has, %slot = func.call @g_gdn_replay_slot(%metadata, %info, %tokens, %spans, %span_width, %slots, %token, %ordinal) : (buffer, buffer, index, index, index, index, index, i1) -> (i1, index)
+  scf.if %has {
+  %plane = index.mul %slots, %width : index
   %cap_rows = index.mul %plane, %layers : index
   %layer_base = index.mul %layer, %plane : index
-  %token_base = index.mul %token, %width : index
+  %token_base = index.mul %slot, %width : index
   %row_base = index.add %layer_base, %token_base : index
   %cap_v = buffer.view %capture[%zero] : buffer -> view<[%cap_rows]xf32>
   %qkv_v = buffer.view %qkv[%zero] : buffer -> view<[%tokens]x8192xf32>
@@ -78385,6 +78459,7 @@ kernel.def export("g_gdn_restore") @g_gdn_restore(%tokens: index) {
     %cc = index.assume %cc1 [range(%cc1, 0, 2147483646), lt(%cc1, %cap_rows)] : index
     %v = view.load %cap_v[%cc] : view<[%cap_rows]xf32> -> f32
     view.store %v, %beta_v[%token, %c] : f32, view<[%tokens]x32xf32>
+  }
   }
   kernel.return
 }
@@ -116168,7 +116243,10 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   %sg_size = index.scale %tp, %b4 : index, offset -> offset
   %sg = buffer.alloca<global> align(256) %sg_size : buffer
   %cap_token_bytes = index.constant 990720 : offset
-  %cap_size = index.scale %tp, %cap_token_bytes : index, offset -> offset
+  %cap_width = config.get @llm.width : index
+  %cap_span_slots = index.mul %spans, %cap_width : index
+  %cap_slots = index.min %cap_span_slots, %t : index
+  %cap_size = index.scale %cap_slots, %cap_token_bytes : index, offset -> offset
   %capture = buffer.alloca<global> align(256) %cap_size : buffer
   kernel.launch @g_token_info[%t](%t, %spans, %metadata, %info) : [index](index, index, buffer, buffer)
   %ring_shards = config.get @loom.shards : index
@@ -116347,7 +116425,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_0, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_0, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_0, %metadata, %info, %origins, %arena, %gq, %conv_0, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -116818,7 +116896,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_1, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_1, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_1, %metadata, %info, %origins, %arena, %gq, %conv_1, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -117213,7 +117291,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_2, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_2, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_2, %metadata, %info, %origins, %arena, %gq, %conv_2, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -118027,7 +118105,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_4, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_4, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_4, %metadata, %info, %origins, %arena, %gq, %conv_4, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -118422,7 +118500,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_5, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_5, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_5, %metadata, %info, %origins, %arena, %gq, %conv_5, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -118817,7 +118895,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_6, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_6, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_6, %metadata, %info, %origins, %arena, %gq, %conv_6, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -119631,7 +119709,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_8, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_8, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_8, %metadata, %info, %origins, %arena, %gq, %conv_8, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -120026,7 +120104,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_9, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_9, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_9, %metadata, %info, %origins, %arena, %gq, %conv_9, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -120421,7 +120499,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_10, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_10, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_10, %metadata, %info, %origins, %arena, %gq, %conv_10, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -121235,7 +121313,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_12, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_12, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_12, %metadata, %info, %origins, %arena, %gq, %conv_12, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -121630,7 +121708,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_13, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_13, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_13, %metadata, %info, %origins, %arena, %gq, %conv_13, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -122025,7 +122103,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_14, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_14, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_14, %metadata, %info, %origins, %arena, %gq, %conv_14, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -122839,7 +122917,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_16, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_16, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_16, %metadata, %info, %origins, %arena, %gq, %conv_16, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -123234,7 +123312,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_17, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_17, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_17, %metadata, %info, %origins, %arena, %gq, %conv_17, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -123629,7 +123707,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_18, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_18, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_18, %metadata, %info, %origins, %arena, %gq, %conv_18, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -124443,7 +124521,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_20, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_20, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_20, %metadata, %info, %origins, %arena, %gq, %conv_20, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -124838,7 +124916,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_21, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_21, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_21, %metadata, %info, %origins, %arena, %gq, %conv_21, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -125233,7 +125311,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_22, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_22, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_22, %metadata, %info, %origins, %arena, %gq, %conv_22, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -126047,7 +126125,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_24, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_24, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_24, %metadata, %info, %origins, %arena, %gq, %conv_24, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -126442,7 +126520,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_25, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_25, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_25, %metadata, %info, %origins, %arena, %gq, %conv_25, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -126837,7 +126915,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_26, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_26, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_26, %metadata, %info, %origins, %arena, %gq, %conv_26, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -127651,7 +127729,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_28, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_28, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_28, %metadata, %info, %origins, %arena, %gq, %conv_28, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -128046,7 +128124,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_29, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_29, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_29, %metadata, %info, %origins, %arena, %gq, %conv_29, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -128441,7 +128519,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_30, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_30, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_30, %metadata, %info, %origins, %arena, %gq, %conv_30, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -129255,7 +129333,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_32, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_32, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_32, %metadata, %info, %origins, %arena, %gq, %conv_32, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -129650,7 +129728,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_33, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_33, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_33, %metadata, %info, %origins, %arena, %gq, %conv_33, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -130045,7 +130123,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_34, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_34, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_34, %metadata, %info, %origins, %arena, %gq, %conv_34, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -130859,7 +130937,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_36, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_36, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_36, %metadata, %info, %origins, %arena, %gq, %conv_36, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -131254,7 +131332,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_37, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_37, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_37, %metadata, %info, %origins, %arena, %gq, %conv_37, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -131649,7 +131727,7 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
     }
   }
   scf.if %not_gated {
-    kernel.launch @g_gdn_capture[%t](%t, %layer_38, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+    kernel.launch @g_gdn_capture[%t](%t, %layer_38, %spans, %cap_width, %metadata, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   }
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_38, %metadata, %info, %origins, %arena, %gq, %conv_38, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   command.concurrent {
@@ -132442,152 +132520,152 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   scf.if %not_gated {
   // ---- gated delta-net replay: conv + recurrence over the accepted speculative inputs, published
   kernel.launch @g_token_info[%t](%t, %spans, %replay, %info) : [index](index, index, buffer, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_0, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_0, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_0, %replay, %info, %origins, %arena, %gq, %conv_0, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_0, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_0, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_0, %dt_bias_0, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_1, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_1, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_1, %replay, %info, %origins, %arena, %gq, %conv_1, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_1, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_1, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_1, %dt_bias_1, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_2, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_2, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_2, %replay, %info, %origins, %arena, %gq, %conv_2, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_2, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_2, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_2, %dt_bias_2, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_4, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_4, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_4, %replay, %info, %origins, %arena, %gq, %conv_4, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_4, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_4, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_4, %dt_bias_4, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_5, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_5, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_5, %replay, %info, %origins, %arena, %gq, %conv_5, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_5, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_5, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_5, %dt_bias_5, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_6, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_6, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_6, %replay, %info, %origins, %arena, %gq, %conv_6, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_6, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_6, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_6, %dt_bias_6, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_8, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_8, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_8, %replay, %info, %origins, %arena, %gq, %conv_8, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_8, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_8, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_8, %dt_bias_8, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_9, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_9, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_9, %replay, %info, %origins, %arena, %gq, %conv_9, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_9, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_9, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_9, %dt_bias_9, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_10, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_10, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_10, %replay, %info, %origins, %arena, %gq, %conv_10, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_10, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_10, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_10, %dt_bias_10, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_12, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_12, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_12, %replay, %info, %origins, %arena, %gq, %conv_12, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_12, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_12, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_12, %dt_bias_12, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_13, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_13, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_13, %replay, %info, %origins, %arena, %gq, %conv_13, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_13, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_13, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_13, %dt_bias_13, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_14, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_14, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_14, %replay, %info, %origins, %arena, %gq, %conv_14, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_14, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_14, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_14, %dt_bias_14, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_16, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_16, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_16, %replay, %info, %origins, %arena, %gq, %conv_16, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_16, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_16, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_16, %dt_bias_16, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_17, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_17, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_17, %replay, %info, %origins, %arena, %gq, %conv_17, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_17, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_17, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_17, %dt_bias_17, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_18, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_18, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_18, %replay, %info, %origins, %arena, %gq, %conv_18, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_18, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_18, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_18, %dt_bias_18, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_20, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_20, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_20, %replay, %info, %origins, %arena, %gq, %conv_20, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_20, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_20, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_20, %dt_bias_20, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_21, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_21, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_21, %replay, %info, %origins, %arena, %gq, %conv_21, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_21, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_21, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_21, %dt_bias_21, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_22, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_22, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_22, %replay, %info, %origins, %arena, %gq, %conv_22, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_22, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_22, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_22, %dt_bias_22, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_24, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_24, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_24, %replay, %info, %origins, %arena, %gq, %conv_24, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_24, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_24, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_24, %dt_bias_24, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_25, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_25, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_25, %replay, %info, %origins, %arena, %gq, %conv_25, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_25, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_25, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_25, %dt_bias_25, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_26, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_26, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_26, %replay, %info, %origins, %arena, %gq, %conv_26, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_26, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_26, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_26, %dt_bias_26, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_28, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_28, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_28, %replay, %info, %origins, %arena, %gq, %conv_28, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_28, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_28, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_28, %dt_bias_28, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_29, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_29, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_29, %replay, %info, %origins, %arena, %gq, %conv_29, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_29, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_29, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_29, %dt_bias_29, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_30, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_30, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_30, %replay, %info, %origins, %arena, %gq, %conv_30, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_30, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_30, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_30, %dt_bias_30, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_32, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_32, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_32, %replay, %info, %origins, %arena, %gq, %conv_32, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_32, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_32, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_32, %dt_bias_32, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_33, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_33, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_33, %replay, %info, %origins, %arena, %gq, %conv_33, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_33, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_33, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_33, %dt_bias_33, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_34, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_34, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_34, %replay, %info, %origins, %arena, %gq, %conv_34, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_34, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_34, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_34, %dt_bias_34, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_36, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_36, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_36, %replay, %info, %origins, %arena, %gq, %conv_36, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_36, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_36, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_36, %dt_bias_36, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_37, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_37, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_37, %replay, %info, %origins, %arena, %gq, %conv_37, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_37, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
   kernel.launch @g_gdn_recurrence[%spans](%t, %spans, %layer_37, %replay, %origins, %arena, %gs, %ginv, %galpha, %gbeta, %ssm_a_37, %dt_bias_37, %graw) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, view<32xf32>, view<32xf32>, buffer)
-  kernel.launch @g_gdn_restore[%t](%t, %layer_38, %gq, %galpha, %gbeta, %capture) : [index](index, index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_gdn_restore[%t](%t, %layer_38, %spans, %cap_width, %replay, %info, %gq, %galpha, %gbeta, %capture) : [index](index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_conv[%t](%t, %spans, %layer_38, %replay, %info, %origins, %arena, %gq, %conv_38, %gs) : [index](index, index, index, buffer, buffer, buffer, buffer, buffer, view<32768xf32>, buffer)
   kernel.launch @g_gdn_conv_commit[%spans](%t, %spans, %layer_38, %replay, %origins, %arena, %gq) : [index](index, index, index, buffer, buffer, buffer, buffer)
   kernel.launch @g_gdn_qk_norm[%t](%t, %gs, %ginv) : [index](index, buffer, buffer)
