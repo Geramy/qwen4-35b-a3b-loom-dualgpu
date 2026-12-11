@@ -1,7 +1,9 @@
 # Qwen4-35B-A3B, tensor-parallel across two AMD GPUs
 
 The Qwen4-35B-A3B Loom program split across two AMD GPUs and served by
-`loom-serve` from hrx-system.
+`loom-serve` from hrx-system. It serves Unsloth's `UD-Q4_K_XL` checkpoint
+(`unsloth/Qwen4-35B-A3B-GGUF`, revision `3260a77d`), with ggml-org's MTP draft
+and vision projector.
 
 ## Performance
 
@@ -17,6 +19,11 @@ Decode in tokens/s summed over all streams, prefill in prompt tokens/s.
 | Radeon AI PRO R9700 (gfx1201) | cards | 1 stream | 2 streams | 4 streams | 8 streams | 16 streams | 32 streams | prefill |
 |---|---|---|---|---|---|---|---|---|
 | MTP drafting | 2 | 283.0 | 267.4 | 388.9 | 581.1 | 824.5 | 1,252.8 | 8,031 |
+| MTP drafting, UD-Q4_K_XL | 2 | 249.5 | | | 672.1 | | 817.1 | 6,396 |
+
+The UD-Q4_K_XL row is one run of `harness/bench.py` at 1, 8 and 32 streams on
+pair a, freshly started, on 2026-12-11. Q4_K_M measured the same way that day
+gave 253.6, 661.4 and 811.2 tokens/s and 7,240.9 prompt tokens/s.
 
 R9700: one replica of `deploy/gfx1201` (amdgpu://0,1, 32 rows, 262,144-token
 context, 18 GiB model pool and 12 GiB K/V pool per card), measured 2026-12-09
@@ -57,6 +64,17 @@ queued, which `deploy/gfx1100/router.json` now raises to 30 minutes.
 
 ## Context and K/V
 
+On the R9700 each card has a 15,712 MiB model pool and a 13,984 MiB K/V pool.
+Each pair holds **1,050,048 tokens** of K/V on its GPUs (measured
+`pool_capacity`), four full 262,144-token conversations; Q4_K_M with an 18 GiB
+model pool and 11 GiB K/V pool held 817,952. The K/V pool also carries a fixed
+1,760,165,888 bytes of per-row state, and the model pool needs the parameters
+(12,885,676,032 bytes per card, measured) plus a 1,762,832,896-byte command
+workspace (compiled, measured on the host) for its largest stage. That
+workspace was 7,384,748,288 bytes before every stage's span count was bounded
+by the rows a deploy actually has and gated delta-net replay inputs were kept
+only for speculative tokens. The lowest free VRAM on any card during a 32-agent load was 2,636 MiB.
+
 Each conversation can hold up to **262,144 tokens**. Each card stores only its
 own attention head's K/V and its own half of the recurrent state, 12,288 bytes
 of K/V per token including the draft layer. On the W7900 the 24 GiB K/V pool
@@ -94,6 +112,15 @@ tokens (about 1.25 million tokens of K/V against an 818k-token pool) completed
 32 of 32 with no errors, 100-127 suspensions per pair matched on both cards,
 and stopping a replica with 45.7 GB parked took 4.3 s.
 
+Both cards also agree on where a request starts and on the step at which a row
+enters the batch: each card records the position it would resume from, and if
+the cards hold different histories for a conversation both replay it from the
+first token rather than answer from different contexts. A request is never
+refused for this. On 2026-12-11 the same 32-agent load completed 32 of 32 with
+no errors, 128 and 139 suspensions matched, peak host memory 40.5 and 47.7 GiB
+per replica against the watchdog's 51.2 GiB restart line, and afterwards both
+cards of each pair held identical pools, host snapshots and spill files.
+
 ## Building loom-serve and loom-router
 
 `scripts/build_hrx.sh` clones hrx-system, merges the pull-request branches this
@@ -127,7 +154,7 @@ merging `loom-serve-kv-pools-parking` alone brings in the whole stack up to it.
 | 9 | #3607 | `loom-serve-ring-checkpoints` | checkpoint controls and resumes on every shard |
 | 10 | #3608 | `loom-serve-kv-eviction` | parking idle histories by size; waking or recomputing by cost |
 | 11 | #3609 | `loom-serve-spill-io-off-owner` | spill file I/O off the ring's owner thread; host bytes charged to the RAM budget |
-| 12 | #3613 | `loom-serve-kv-pools-parking` | a separate K/V pool, ring-wide park agreement, plan comparison and fault stop, and suspending running requests to host memory when a queued prompt needs room |
+| 12 | #3613 | `loom-serve-kv-pools-parking` | a separate K/V pool, ring-wide park agreement, plan comparison and fault stop, suspending running requests to host memory when a queued prompt needs room, and ring agreement on each request's start and on the step a row enters the batch |
 
 Independent of the stack, each against `main`:
 
@@ -136,9 +163,9 @@ Independent of the stack, each against `main`:
 | #3551 | `loom-serve-tool-args-object` | JSON-object tool call arguments in chat history |
 | #3552 | `loom-serve-tool-call-type-default` | defaulting the tool call type to function |
 | #3554 | `loom-serve-tool-name-from-call-id` | tool messages named after their call |
-| needs a pull request | `loom-timer-backpressure` | arming host timers through the poll owner, so a burst of disconnects cannot exhaust the submission queue |
+| needs a pull request | `loom-serve-error-on-end` | answering a request that ends inside the service (model failure, cancel by the ring, failed resume) with a JSON error instead of closing the connection with nothing written |
+| to fold into #3613 | `ring-error-responses` | the ring half of the same fix: a request a peer shard ended answers its waiting client with the peer's code instead of closing; built on an older #3613 head and needs a merge onto the current one |
 | local only, not upstreamed | `loom-serve-dead-peer-timeout` | TCP keepalive and a 20 s user timeout on accepted connections (upstream fixes this in its own pull request) |
-| needs a pull request | `loom-serve-deferred-epoch` | retrying an epoch whose residency admission is deferred instead of failing it |
 | #3612 | `loom-router` | `loom-router` |
 | #3621 (base #3612) | `loom-router-cancel` | resetting the replica connection when a router client goes away |
 
@@ -146,12 +173,26 @@ Independent of the stack, each against `main`:
 request of its own. Not needed by the service: #3553 (documentation), #3566
 (analysis tools). Superseded: #3620 (closed; upstream main now cancels on a
 reset or failed send, and `loom-serve-dead-peer-timeout` adds the timeout).
+Landed upstream in their own form, so no pull request is needed:
+`loom-timer-backpressure` (#3724) and `loom-serve-deferred-epoch` (upstream's
+residency admission retries a deferred epoch); both branches now equal `main`.
 
-A release candidate is upstream `main` plus, in this order, #3613, the three
-tool pull requests, the two branches that need pull requests, and #3621 (which
-contains #3612). `scripts/build_hrx.sh` builds that set and adds
-`loom-serve-dead-peer-timeout` to both loom-serve and the router, so they drop
-clients that vanish; that branch stays local to this deployment.
+A release candidate is upstream `main` plus, in this order, #3613 (with
+`ring-error-responses` folded in), the three tool pull requests,
+`loom-serve-error-on-end`, and #3621 (which contains #3612), with
+`loom-serve-dead-peer-timeout` added to both loom-serve and the router so they
+drop clients that vanish; that branch stays local to this deployment.
+
+`scripts/build_hrx.sh` builds exactly that set. `r9700-serve` (`3741331fb1`)
+is upstream `main` at `0b7ea5ff23` with every branch above merged, and carries
+the two error-response commits as cherry-picks rather than merges, because
+`loom-serve-error-on-end` sits on a newer upstream `main` whose compiler commits
+have not run on these GPUs. The branches the script merges on top are already
+contained in it.
+
+On a ring, `/v1/completions` (raw text) answers 501: a ring copies only the
+chat request to the peer card, so the two cards could not agree on a raw
+completion. `/v1/chat/completions` is unaffected.
 
 Set `HRX_REPO` to build from another clone, or `BAZEL` to point at bazelisk.
 
@@ -165,8 +206,26 @@ On the W7900 host:
     deploy/gfx1100/install.sh WEIGHTS_DIR ~/hrx-system/out
     systemctl --user enable --now qwen4-serve qwen4-router qwen4-watchdog
 
-`WEIGHTS_DIR` holds the GGUF files and `tokenizer.json` named in
-`package/model.json.lock`. The service runs one tensor-parallel replica on GPUs
+`WEIGHTS_DIR` holds the files named in `package/model.json.lock`:
+`Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf` and `-00002-of-00002.gguf`
+from `unsloth/Qwen4-35B-A3B-GGUF` at revision
+`3260a77d6f04ad2a5b227b1915b6a1d148140fad` (folder `UD-Q4_K_XL`), and
+`mtp-Qwen4-35B-A3B-Q4_K_M.gguf`, `mmproj-Qwen4-35B-A3B-BF16.gguf` and
+`tokenizer.json` from the `checkpoint` origin. `Qwen4-35B-A3B-Q4_K_M.gguf` is
+read only by the single-card `chat` service, which neither deploy registers;
+keep it in `WEIGHTS_DIR` until a start without it has been tried.
+
+The W7900 deploy uses the same program and `chat-r9700` preset as the R9700,
+with 32 rows, an 18 GiB model pool and a 26 GiB K/V pool per card. The UD
+program has not yet run on gfx1100: its new Q8_0 and Q5_K kernels compile for
+RDNA3, and with 12.0 GiB of parameters the 18 GiB model pool leaves about
+6 GiB for the 32-row command workspace, which has not been measured. Check it
+with one request after the start (registration fails with code 8 if it does
+not fit), then `PORT=8001 MODEL=qwen4-35b-a3b python3 -I harness/golden.py
+run.json` and `python3 -I harness/golden_compare.py run.json
+harness/ref-udxl.json`, which compares with llama.cpp's greedy answers on the
+same checkpoint (`harness/golden_ref.py` made them), and a load before serving
+traffic. The service runs one tensor-parallel replica on GPUs
 0 and 3 (32 rows, 262,144-token context, MTP drafting, an 18 GiB model pool and
 a 24 GiB K/V pool per card, K/V parked to RAM and disk under pressure) behind
 `loom-router` on port 8000, as model `qwen4-35b-a3b`. On both hosts
@@ -180,6 +239,37 @@ is OpenAI-compatible:
       -d '{"model":"qwen4-35b-a3b","messages":[{"role":"user","content":"Hello"}],"stream":true}'
 
 `AGENTS.md` has the full build, install and run steps.
+
+### Sampling
+
+Prompts render exactly as the checkpoint's own chat template renders them. The
+program reads `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
+`presence_penalty`, `frequency_penalty` and `repetition_penalty`; penalties
+count the request's generated tokens, and both cards of a pair apply them
+identically. A request that omits a setting gets the checkpoint's recommended
+value: temperature 1.0, `top_p` 0.95, `top_k` 20 with thinking on; 0.7, 0.8,
+20 and `presence_penalty` 1.5 with thinking off. `reasoning_effort` takes
+`none`/`off`, `low`, `medium` (rendered as `high`), `high` and `xhigh`.
+
+For coding agents, send `presence_penalty` 1.5. Replaying two looping agent
+sessions 20 times each at temperature 0.6, `top_p` 0.95, `top_k` 20, the share
+of next turns that re-ran a command already run was 8 and 9 of 20 without it
+and 4 and 1 of 20 with it (before this program, 12 and 7 of 20 either way,
+since penalties were ignored).
+
+## Known issues
+
+- **Intermittent failed requests under load with UD-Q4_K_XL.** Two 32-agent
+  loads on the build without the error-response commits each lost 3 agents on
+  pair a (closed connections, one answered "retained state leaves insufficient
+  completion capacity"); two loads on the build with them completed 32 of 32
+  with both cards of each pair identical. The error-response commits would
+  turn such a failure into a 503, not hide it, so whether they prevent it or
+  it is intermittent is not yet known.
+- **Continuations re-prefill their history on a parking ring.** A conversation
+  that grows by one turn and carries no session tag can miss its cached
+  history: one turn with 41,463 tokens cached reused 2,048 of them and took
+  7.9 s, where the same request fully cached took 1.7 s.
 
 ## Layout
 

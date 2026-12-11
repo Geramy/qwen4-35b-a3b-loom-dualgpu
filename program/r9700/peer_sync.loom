@@ -115,8 +115,9 @@ func.def public inline @llm_peer_fault(%flags: buffer, %shard: index, %code: i32
 
 // The step's plan as one word: the metadata header (span count, word 1) and,
 // per live span, (first packed token, length, start position, row) and its
-// sampling (temperature, seed), each tuple mixed whole so that permuting which
-// row holds which request changes it.
+// sampling (temperature, seed, top_k, the penalty record after the live
+// packets), each tuple mixed whole so that permuting which row holds which
+// request changes it.
 func.def public inline @llm_peer_plan_digest(%metadata: buffer) -> (i32, i32) {
   %origin = index.constant 0 : offset
   %records_at = index.constant 16 : offset
@@ -131,6 +132,10 @@ func.def public inline @llm_peer_plan_digest(%metadata: buffer) -> (i32, i32) {
   %count_value = index.cast %bounded_count : i32 to index
   %live = index.min %count_value, %capacity : index
   %records = buffer.view %metadata[%records_at] : buffer -> view<[%capacity]x9xi32>
+  %packet_bytes = index.constant 36 : offset
+  %packets_length = index.scale %live, %packet_bytes : index, offset -> offset
+  %sides_at = index.add %records_at, %packets_length : offset
+  %sides = buffer.view %metadata[%sides_at] : buffer -> view<[%capacity]x8xi32>
   %folded = scf.for %i = [%c0 to %live step %c1](%digest = %zero32 : i32) -> (i32) {
     %span = index.assume %i [range(%i, 0, 2147483646), lt(%i, %capacity)] : index
     %length = view.load %records[%span, 0] : view<[%capacity]x9xi32> -> i32
@@ -139,8 +144,17 @@ func.def public inline @llm_peer_plan_digest(%metadata: buffer) -> (i32, i32) {
     %first = view.load %records[%span, 4] : view<[%capacity]x9xi32> -> i32
     %temperature = view.load %records[%span, 2] : view<[%capacity]x9xi32> -> i32
     %seed = view.load %records[%span, 8] : view<[%capacity]x9xi32> -> i32
+    %top_k = view.load %records[%span, 7] : view<[%capacity]x9xi32> -> i32
+    %presence = view.load %sides[%span, 0] : view<[%capacity]x8xi32> -> i32
+    %frequency = view.load %sides[%span, 1] : view<[%capacity]x8xi32> -> i32
+    %repetition = view.load %sides[%span, 2] : view<[%capacity]x8xi32> -> i32
+    %min_p = view.load %sides[%span, 3] : view<[%capacity]x8xi32> -> i32
+    %request = view.load %sides[%span, 4] : view<[%capacity]x8xi32> -> i32
+    %side_flags = view.load %sides[%span, 5] : view<[%capacity]x8xi32> -> i32
+    %penalties = func.call @llm_peer_mix(%presence, %frequency, %repetition, %min_p) : (i32, i32, i32, i32) -> (i32)
+    %penalty_term = func.call @llm_peer_mix(%penalties, %request, %side_flags, %top_k) : (i32, i32, i32, i32) -> (i32)
     %placement = func.call @llm_peer_mix(%first, %length, %start, %row) : (i32, i32, i32, i32) -> (i32)
-    %term = func.call @llm_peer_mix(%placement, %temperature, %seed, %zero32) : (i32, i32, i32, i32) -> (i32)
+    %term = func.call @llm_peer_mix(%placement, %temperature, %seed, %penalty_term) : (i32, i32, i32, i32) -> (i32)
     %next = scalar.addi %digest, %term : i32
     scf.yield %next : i32
   }
@@ -809,7 +823,12 @@ func.def public inline @llm_head_row(%metadata: buffer, %row: index, %rows: inde
   %selected = scalar.cmpi ne, %bit, %c0_i32 : i32
   %temperature_bits = view.load %packets[%bounded, 2] : view<[%rows]x9xi32> -> i32
   %temperature = scalar.bitcast %temperature_bits : i32 to f32
-  %drawn = scalar.cmpf ogt, %temperature, %zero_f : f32
+  %warm = scalar.cmpf ogt, %temperature, %zero_f : f32
+  %top_k_word = view.load %packets[%bounded, 7] : view<[%rows]x9xi32> -> i32
+  %penalty_bit = scalar.constant 536870912 : i32
+  %penalty_bits = scalar.andi %top_k_word, %penalty_bit : i32
+  %penalized = scalar.cmpi ne, %penalty_bits, %c0_i32 : i32
+  %drawn = scalar.ori %warm, %penalized : i1
   %live_selected = scalar.andi %live, %selected : i1
   %sampled = scalar.andi %live_selected, %drawn : i1
   func.return %live_selected, %sampled : i1, i1

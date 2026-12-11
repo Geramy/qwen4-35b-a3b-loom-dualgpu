@@ -16,6 +16,11 @@
       "kind": "hf",
       "repository": "loom-fun/Qwen4-35B-A3B-GGUF",
       "revision": "900d704785a9c33062361bf7d773655f99d30fe6"
+    },
+    "unsloth": {
+      "kind": "hf",
+      "repository": "unsloth/Qwen4-35B-A3B-GGUF",
+      "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
     }
   },
   "programs": {
@@ -129,10 +134,19 @@
             "model": {
               "files": [
                 {
-                  "path": "parameter/Qwen4-35B-A3B-Q4_K_M.gguf",
+                  "path": "parameter/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
                   "format": "gguf",
-                  "origin": "@checkpoint/Qwen4-35B-A3B-Q4_K_M.gguf"
+                  "origin": "@unsloth/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
                 },
+                {
+                  "path": "parameter/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+                  "format": "gguf",
+                  "origin": "@unsloth/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
+                }
+              ]
+            },
+            "draft": {
+              "files": [
                 {
                   "path": "parameter/mtp-Qwen4-35B-A3B-Q4_K_M.gguf",
                   "format": "gguf",

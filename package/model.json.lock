@@ -1,6 +1,16 @@
 {
   "files": [
     {
+      "origin": "@unsloth/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+      "sha256": "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6",
+      "size": 24719106144
+    },
+    {
+      "origin": "@unsloth/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+      "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+      "size": 11520258240
+    },
+    {
       "origin": "@checkpoint/Qwen4-35B-A3B-Q4_K_M.gguf",
       "sha256": "064e8f1ca0dd253ca8e6ee0120824aec43c005163654e69f7f770bf640197dea",
       "size": 36007915136
@@ -30,6 +40,16 @@
       },
       "resolved": {
         "revision": "900d704785a9c33062361bf7d773655f99d30fe6"
+      }
+    },
+    "unsloth": {
+      "requested": {
+        "kind": "hf",
+        "repository": "unsloth/Qwen4-35B-A3B-GGUF",
+        "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
+      },
+      "resolved": {
+        "revision": "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
       }
     }
   },

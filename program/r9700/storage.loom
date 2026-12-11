@@ -1,5 +1,6 @@
 // KV geometry: 20 planes (K and V per attention layer) of pool x 1024 / shards bytes (this card's F16 KV heads x head_dim).
-// Recurrent slots: 30 x 2195456 / shards + 295168 bytes each (this card's gated delta-net heads and conv channels, then PLE).
+// Recurrent slots: 30 x 2195456 / shards + 295168 + 65792 bytes each (this card's gated delta-net heads and conv channels,
+// then PLE, then the request's generated-token counts for sampling penalties).
 // logits:begin
 // A declaration: the one definition (default false) is in llm.loom; a second config.def of the key links ambiguously (LINK/MATERIALIZE).
 config.decl @llm.logits : i1
@@ -42,7 +43,9 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   %gdn_bytes = scalar.constant 65863680 : i64
   %gdn_shard_bytes = scalar.divui %gdn_bytes, %bounded_shards : i64
   %ple_state_bytes = scalar.constant 295168 : i64
-  %recurrent_bytes = scalar.addi %gdn_shard_bytes, %ple_state_bytes : i64
+  %penalty_state_bytes = scalar.constant 65792 : i64
+  %slot_state_bytes = scalar.addi %ple_state_bytes, %penalty_state_bytes : i64
+  %recurrent_bytes = scalar.addi %gdn_shard_bytes, %slot_state_bytes : i64
   %recurrent_padded = scalar.addi %recurrent_bytes, %alignment_bias : i64
   %recurrent_pages = scalar.divui %recurrent_padded, %slot_stride : i64
   %recurrent_region = scalar.muli %recurrent_pages, %slot_stride : i64
@@ -85,7 +88,8 @@ func.def public @llm_storage(%maximum: i64, %span_capacity: i64, %context: i64, 
   %span_floor = scalar.muli %span_capacity, %c4_i64 : i64
   %feedback_bytes = scalar.maxui %residual_bytes, %span_floor : i64
   %header_bytes = scalar.constant 16 : i64
-  %record_bytes = scalar.constant 36 : i64
+  // Each span's 36-byte packet and its 32-byte penalty record (control.loom @plain_encode_epoch).
+  %record_bytes = scalar.constant 68 : i64
   %plan_bytes = scalar.muli %span_capacity, %record_bytes : i64
   %metadata_bytes = scalar.addi %header_bytes, %plan_bytes : i64
   %c2 = index.constant 2 : index
