@@ -62889,8 +62889,9 @@ kernel.def export("g_head_select") @g_head_select(%spans: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
   kernel.launch.config workgroups(%spans, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
-} launch(%spans_arg: index, %metadata: buffer, %partials: buffer, %logits: buffer, %outputs: buffer) {
+} launch(%spans_arg: index, %tokens_arg: index, %metadata: buffer, %partials: buffer, %logits: buffer, %outputs: buffer, %plan: buffer, %origins: buffer, %arena: buffer, %ids: buffer) {
   %spans = index.assume %spans_arg [range(%spans_arg, 1, 8192)] : index
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
   %span_id = kernel.workgroup.id<x> : index
   %span = index.assume %span_id [lt(%span_id, %spans)] : index
   %lane_id = kernel.workitem.id<x> : index
@@ -62913,11 +62914,18 @@ kernel.def export("g_head_select") @g_head_select(%spans: index) {
   %count_bound = scalar.assume %count32 [range(%count32, 0, 8192)] : i32
   %count = index.cast %count_bound : i32 to index
   %live_span = index.cmp ult, %span, %count : index
-  %cand_bytes = index.constant 512 : offset
+  %cand_bytes = index.constant 1280 : offset
   %cand = buffer.alloca<workgroup> align(16) %cand_bytes : buffer
   %cand_v = buffer.view %cand[%zero] : buffer -> view<64xf32>
   %c256o = index.constant 256 : offset
   %cand_i = buffer.view %cand[%c256o] : buffer -> view<64xi32>
+  %c512o = index.constant 512 : offset
+  %c768o = index.constant 768 : offset
+  %c1024o = index.constant 1024 : offset
+  %adj_v = buffer.view %cand[%c512o] : buffer -> view<64xf32>
+  %adj_i = buffer.view %cand[%c768o] : buffer -> view<64xi32>
+  %counts = buffer.view %cand[%c1024o] : buffer -> view<64xi32>
+  %c64 = index.constant 64 : index
   scf.if %live_span {
     %packets = buffer.view %metadata[%c16] : buffer -> view<[%spans]x9xi32>
     %flags = view.load %packets[%span, 6] : view<[%spans]x9xi32> -> i32
@@ -62926,7 +62934,21 @@ kernel.def export("g_head_select") @g_head_select(%spans: index) {
     scf.if %selected {
       %temperature_bits = view.load %packets[%span, 2] : view<[%spans]x9xi32> -> i32
       %temperature = scalar.bitcast %temperature_bits : i32 to f32
-      %greedy = scalar.cmpf ole, %temperature, %zero_f : f32
+      %cold = scalar.cmpf ole, %temperature, %zero_f : f32
+      // top_k bit 29: the span has a penalty record (control.loom @plain_encode_epoch).
+      %top_k_word = view.load %packets[%span, 7] : view<[%spans]x9xi32> -> i32
+      %penalty_bit = scalar.constant 536870912 : i32
+      %penalty_bits = scalar.andi %top_k_word, %penalty_bit : i32
+      %penalized = scalar.cmpi ne, %penalty_bits, %c0_i32 : i32
+      %unpenalized = scalar.cmpi eq, %penalty_bits, %c0_i32 : i32
+      %greedy = scalar.andi %cold, %unpenalized : i1
+      %side_stride = index.constant 32 : offset
+      %packet_bytes = index.constant 36 : offset
+      %live_bytes = index.scale %count, %packet_bytes : index, offset -> offset
+      %sides_at = index.add %c16, %live_bytes : offset
+      %span_side = index.scale %span, %side_stride : index, offset -> offset
+      %side_at = index.add %sides_at, %span_side : offset
+      %side = buffer.view %metadata[%side_at] : buffer -> view<8xi32>
       %first = index.cmp eq, %lane, %c0 : index
       %chosen_token = scf.if %greedy -> (i32) {
         %partial_view = buffer.view %partials[%zero] : buffer -> view<[%spans]x1940x2xi32>
@@ -62948,7 +62970,9 @@ kernel.def export("g_head_select") @g_head_select(%spans: index) {
       } else {
         %top_p_bits = view.load %packets[%span, 5] : view<[%spans]x9xi32> -> i32
         %top_p_raw = scalar.bitcast %top_p_bits : i32 to f32
-        %top_k_raw = view.load %packets[%span, 7] : view<[%spans]x9xi32> -> i32
+        %top_k_word_raw = view.load %packets[%span, 7] : view<[%spans]x9xi32> -> i32
+        %top_k_value = scalar.constant 536870911 : i32
+        %top_k_raw = scalar.andi %top_k_word_raw, %top_k_value : i32
         %seed = view.load %packets[%span, 8] : view<[%spans]x9xi32> -> i32
         %c64_i32 = scalar.constant 64 : i32
         %k_set = scalar.cmpi sgt, %top_k_raw, %c0_i32 : i32
@@ -62956,9 +62980,12 @@ kernel.def export("g_head_select") @g_head_select(%spans: index) {
         %k32 = scf.select %k_set, %k_small, %c64_i32 : i32
         %k_bound = scalar.assume %k32 [range(%k32, 1, 64)] : i32
         %k = index.cast %k_bound : i32 to index
+        %pool32 = scf.select %penalized, %c64_i32, %k32 : i32
+        %pool_bound = scalar.assume %pool32 [range(%pool32, 1, 64)] : i32
+        %pool = index.cast %pool_bound : i32 to index
         %logit_view = buffer.view %logits[%zero] : buffer -> view<[%spans]x248320xf32>
         // k rounds: the largest logit strictly after the previous pick in (value desc, index asc) order.
-        %last_v, %last_i = scf.for %r = [%c0 to %k step %c1](%pv = %pos_inf : f32, %pi = %c0_i32 : i32) -> (f32, i32) {
+        %last_v, %last_i = scf.for %r = [%c0 to %pool step %c1](%pv = %pos_inf : f32, %pi = %c0_i32 : i32) -> (f32, i32) {
           %minus_one = scalar.constant -1 : i32
           %prev_i = scalar.addi %pi, %c0_i32 : i32
           %first_round = index.cmp eq, %r, %c0 : index
@@ -62990,12 +63017,158 @@ kernel.def export("g_head_select") @g_head_select(%spans: index) {
           scf.yield %best, %winner : f32, i32
         }
         kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+        scf.if %penalized {
+          %owner = index.cmp ult, %lane, %c64 : index
+          scf.if %owner {
+            %c = index.assume %lane [range(%lane, 0, 63)] : index
+            view.store %c0_i32, %counts[%c] : i32, view<64xi32>
+          }
+          kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+          %presence_bits = view.load %side[0] : view<8xi32> -> i32
+          %frequency_bits = view.load %side[1] : view<8xi32> -> i32
+          %repetition_bits = view.load %side[2] : view<8xi32> -> i32
+          %request = view.load %side[4] : view<8xi32> -> i32
+          %side_flags = view.load %side[5] : view<8xi32> -> i32
+          %presence = scalar.bitcast %presence_bits : i32 to f32
+          %frequency = scalar.bitcast %frequency_bits : i32 to f32
+          %repetition = scalar.bitcast %repetition_bits : i32 to f32
+          %history_bit = scalar.andi %side_flags, %c1_i32 : i32
+          %history = scalar.cmpi ne, %history_bit, %c0_i32 : i32
+          scf.if %history {
+            %length32 = view.load %packets[%span, 0] : view<[%spans]x9xi32> -> i32
+            %start32 = view.load %packets[%span, 1] : view<[%spans]x9xi32> -> i32
+            %row32 = view.load %packets[%span, 3] : view<[%spans]x9xi32> -> i32
+            %cursor32 = view.load %packets[%span, 4] : view<[%spans]x9xi32> -> i32
+            %row_bound = scalar.assume %row32 [range(%row32, 0, 2147483646)] : i32
+            %row = index.cast %row_bound : i32 to index
+            %penalty_base = index.constant 33227008 : offset
+            %reader, %writer, %fresh = func.call @g_gdn_slots(%origins, %row, %start32, %penalty_base) : (buffer, index, i32, offset) -> (offset, offset, i1)
+            %state = buffer.view %arena[%reader] : buffer -> view<4xi32>
+            %holder = view.load %state[0] : view<4xi32> -> i32
+            %gen_start = view.load %state[1] : view<4xi32> -> i32
+            %stored = view.load %state[2] : view<4xi32> -> i32
+            %false = scalar.constant false : i1
+            %same = scalar.cmpi eq, %holder, %request : i32
+            %kept = scalar.cmpi eq, %fresh, %false : i1
+            %valid = scalar.andi %same, %kept : i1
+            %capacity = scalar.constant 8192 : i32
+            %stored_capped = scalar.minui %stored, %capacity : i32
+            %n32 = scf.select %valid, %stored_capped, %c0_i32 : i32
+            %n_bound = scalar.assume %n32 [range(%n32, 0, 8192)] : i32
+            %n = index.cast %n_bound : i32 to index
+            %limit = scalar.addi %start32, %length32 : i32
+            %gen_raw = scf.select %valid, %gen_start, %limit : i32
+            %gen = scalar.minsi %gen_raw, %limit : i32
+            %list_skip = index.constant 256 : offset
+            %list_at = index.add %reader, %list_skip : offset
+            %list = buffer.view %arena[%list_at] : buffer -> view<8192x2xi32>
+            scf.for %e = [%lane to %n step %c256] {
+              %eb = index.assume %e [range(%e, 0, 8191)] : index
+              %entry_token = view.load %list[%eb, %c0] : view<8192x2xi32> -> i32
+              %entry_times = view.load %list[%eb, %c1] : view<8192x2xi32> -> i32
+              scf.for %j = [%c0 to %c64 step %c1] {
+                %jb = index.assume %j [range(%j, 0, 63)] : index
+                %candidate_id = view.load %cand_i[%jb] : view<64xi32> -> i32
+                %hit = scalar.cmpi eq, %candidate_id, %entry_token : i32
+                scf.if %hit {
+                  view.store %entry_times, %counts[%jb] : i32, view<64xi32>
+                }
+              }
+            }
+            kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+            scf.if %owner {
+              %c = index.assume %lane [range(%lane, 0, 63)] : index
+              %own_id = view.load %cand_i[%c] : view<64xi32> -> i32
+              %plan_header = buffer.view %plan[%zero] : buffer -> view<4xi32>
+              %mixed_word = view.load %plan_header[2] : view<4xi32> -> i32
+              %mixed = scalar.cmpi ne, %mixed_word, %c0_i32 : i32
+              %c8 = index.constant 8 : index
+              %id_stride = scf.select %mixed, %c8, %c1 : index
+              %n_ids = index.mul %tokens, %id_stride : index
+              %ids_flat = buffer.view %ids[%zero] : buffer -> view<[%n_ids]xi32>
+              %skip_raw = scalar.subi %gen, %start32 : i32
+              %skip_low = scalar.maxsi %skip_raw, %c0_i32 : i32
+              %skip32 = scalar.minsi %skip_low, %length32 : i32
+              %skip_bound = scalar.assume %skip32 [range(%skip32, 0, 8192)] : i32
+              %length_bound = scalar.assume %length32 [range(%length32, 0, 8192)] : i32
+              %cursor_bound = scalar.assume %cursor32 [range(%cursor32, 0, 8191)] : i32
+              %skip = index.cast %skip_bound : i32 to index
+              %length = index.cast %length_bound : i32 to index
+              %cursor = index.cast %cursor_bound : i32 to index
+              %extra = scf.for %i = [%skip to %length step %c1](%acc = %c0_i32 : i32) -> (i32) {
+                %slot = index.add %cursor, %i : index
+                %slot_word = index.mul %slot, %id_stride : index
+                %slot_bound = index.assume %slot_word [lt(%slot_word, %n_ids)] : index
+                %input = view.load %ids_flat[%slot_bound] : view<[%n_ids]xi32> -> i32
+                %match = scalar.cmpi eq, %input, %own_id : i32
+                %match32 = scalar.extui %match : i1 to i32
+                %acc_next = scalar.addi %acc, %match32 : i32
+                scf.yield %acc_next : i32
+              }
+              %before = view.load %counts[%c] : view<64xi32> -> i32
+              %after = scalar.addi %before, %extra : i32
+              view.store %after, %counts[%c] : i32, view<64xi32>
+            }
+            kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+          }
+          scf.if %owner {
+            %c = index.assume %lane [range(%lane, 0, 63)] : index
+            %x = view.load %cand_v[%c] : view<64xf32> -> f32
+            %own_id = view.load %cand_i[%c] : view<64xi32> -> i32
+            %times = view.load %counts[%c] : view<64xi32> -> i32
+            %seen = scalar.cmpi sgt, %times, %c0_i32 : i32
+            %positive = scalar.cmpf ogt, %x, %zero_f : f32
+            %shrunk = scalar.divf %x, %repetition : f32
+            %grown = scalar.mulf %x, %repetition : f32
+            %scaled = scf.select %positive, %shrunk, %grown : f32
+            %times_f = scalar.sitofp %times : i32 to f32
+            %by_count = scalar.mulf %times_f, %frequency : f32
+            %offset = scalar.addf %by_count, %presence : f32
+            %lowered = scalar.subf %scaled, %offset : f32
+            %adjusted = scf.select %seen, %lowered, %x : f32
+            view.store %adjusted, %adj_v[%c] : f32, view<64xf32>
+            view.store %own_id, %adj_i[%c] : i32, view<64xi32>
+          }
+          kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+          // Re-rank the pool by the penalized logits, (value desc, id asc).
+          scf.if %owner {
+            %c = index.assume %lane [range(%lane, 0, 63)] : index
+            %x = view.load %adj_v[%c] : view<64xf32> -> f32
+            %own_id = view.load %adj_i[%c] : view<64xi32> -> i32
+            %rank32 = scf.for %j = [%c0 to %c64 step %c1](%acc = %c0_i32 : i32) -> (i32) {
+              %jb = index.assume %j [range(%j, 0, 63)] : index
+              %other = view.load %adj_v[%jb] : view<64xf32> -> f32
+              %other_id = view.load %adj_i[%jb] : view<64xi32> -> i32
+              %higher = scalar.cmpf ogt, %other, %x : f32
+              %level = scalar.cmpf oeq, %other, %x : f32
+              %earlier = scalar.cmpi slt, %other_id, %own_id : i32
+              %level_earlier = scalar.andi %level, %earlier : i1
+              %ahead = scalar.ori %higher, %level_earlier : i1
+              %ahead32 = scalar.extui %ahead : i1 to i32
+              %acc_next = scalar.addi %acc, %ahead32 : i32
+              scf.yield %acc_next : i32
+            }
+            %rank_bound = scalar.assume %rank32 [range(%rank32, 0, 63)] : i32
+            %rank = index.cast %rank_bound : i32 to index
+            view.store %x, %cand_v[%rank] : f32, view<64xf32>
+            view.store %own_id, %cand_i[%rank] : i32, view<64xi32>
+          }
+          kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+        }
         // One lane: softmax(l / T) over the k candidates, keep the top-p prefix, draw.
         %one_f = scalar.constant 1.0 : f32
         %p_ok = scalar.cmpf ogt, %top_p_raw, %zero_f : f32
         %p_low = scalar.minnumf %top_p_raw, %one_f : f32
         %top_p = scf.select %p_ok, %p_low, %one_f : f32
-        %inv_t = scalar.divf %one_f, %temperature : f32
+        %t_used = scf.select %cold, %one_f, %temperature : f32
+        %inv_t = scalar.divf %one_f, %t_used : f32
+        %min_p = scf.if %penalized -> (f32) {
+          %min_p_bits = view.load %side[3] : view<8xi32> -> i32
+          %min_p_value = scalar.bitcast %min_p_bits : i32 to f32
+          scf.yield %min_p_value : f32
+        } else {
+          scf.yield %zero_f : f32
+        }
         %m = view.load %cand_v[0] : view<64xf32> -> f32
         %total = scf.for %r = [%c0 to %k step %c1](%acc = %zero_f : f32) -> (f32) {
           %rr = index.assume %r [range(%r, 0, 63)] : index
@@ -63015,9 +63188,11 @@ kernel.def export("g_head_select") @g_head_select(%spans: index) {
           %ds = scalar.mulf %d, %inv_t : f32
           %w = scalar.expf<afn> %ds : f32
           %added = scalar.addf %acc, %w : f32
-          %next = scf.select %done, %acc, %added : f32
+          %below_min = scalar.cmpf olt, %w, %min_p : f32
+          %skipped = scalar.ori %done, %below_min : i1
+          %next = scf.select %skipped, %acc, %added : f32
           %reached = scalar.cmpf oge, %next, %mass : f32
-          %now_done = scalar.ori %done, %reached : i1
+          %now_done = scalar.ori %skipped, %reached : i1
           scf.yield %next, %now_done : f32, i1
         }
         // Counter-based uniform in [0, 1) from (seed, position of the drawn token).
@@ -63063,7 +63238,8 @@ kernel.def export("g_head_select") @g_head_select(%spans: index) {
         }
         %fallback = view.load %cand_i[0] : view<64xi32> -> i32
         %unset_final = scalar.cmpi eq, %picked, %big : i32
-        %sampled = scf.select %unset_final, %fallback, %picked : i32
+        %drawn = scf.select %unset_final, %fallback, %picked : i32
+        %sampled = scf.select %cold, %fallback, %drawn : i32
         scf.yield %sampled : i32
       }
       scf.if %first {
@@ -66331,11 +66507,205 @@ kernel.def export("g_spec_rows") @g_spec_rows() {
   }
   %bounded_total = index.min %total, %rows : index
   %total32 = index.cast %bounded_total : index to i32
+  // Each row's penalty record follows the live rows, as the span's follows the live spans.
+  %c8 = index.constant 8 : index
+  %c36_o = index.constant 36 : offset
+  %span_packets = index.scale %count, %c36_o : index, offset -> offset
+  %sides_at = index.add %c16, %span_packets : offset
+  %row_packets = index.scale %bounded_total, %c36_o : index, offset -> offset
+  %row_sides_at = index.add %c16, %row_packets : offset
+  %sides = buffer.view %metadata[%sides_at] : buffer -> view<[%spans]x8xi32>
+  %row_sides = buffer.view %rows_meta[%row_sides_at] : buffer -> view<[%rows]x8xi32>
+  %side_total = scf.for %s = [%c0 to %count step %c1](%r = %c0 : index) -> (index) {
+    %sb = index.assume %s [range(%s, 0, 2147483646), lt(%s, %spans)] : index
+    %length32 = view.load %records[%sb, 0] : view<[%spans]x9xi32> -> i32
+    %flags = view.load %records[%sb, 6] : view<[%spans]x9xi32> -> i32
+    %sel_bits = scalar.andi %flags, %c1_i32 : i32
+    %selected = scalar.cmpi ne, %sel_bits, %c0_i32 : i32
+    %spec_bits = scalar.andi %flags, %c4_i32 : i32
+    %spec = scalar.cmpi ne, %spec_bits, %c0_i32 : i32
+    %length_b = scalar.assume %length32 [range(%length32, 0, 8)] : i32
+    %spec_rows32 = scf.select %spec, %length_b, %c1_i32 : i32
+    %n32 = scf.select %selected, %spec_rows32, %c0_i32 : i32
+    %n_b = scalar.assume %n32 [range(%n32, 0, 8)] : i32
+    %n = index.cast %n_b : i32 to index
+    %next = scf.for %j = [%c0 to %n step %c1](%rr = %r : index) -> (index) {
+      %fits = index.cmp ult, %rr, %rows : index
+      scf.if %fits {
+        %rb = index.assume %rr [range(%rr, 0, 2147483646), lt(%rr, %rows)] : index
+        scf.for %w = [%c0 to %c8 step %c1] {
+          %wb = index.assume %w [range(%w, 0, 7)] : index
+          %v = view.load %sides[%sb, %wb] : view<[%spans]x8xi32> -> i32
+          view.store %v, %row_sides[%rb, %wb] : i32, view<[%rows]x8xi32>
+        }
+      }
+      %rn = index.add %rr, %c1 : index
+      scf.yield %rn : index
+    }
+    scf.yield %next : index
+  }
   %out_header = buffer.view %rows_meta[%zero] : buffer -> view<4xi32>
   view.store %total32, %out_header[0] : i32, view<4xi32>
   view.store %eos, %out_header[1] : i32, view<4xi32>
   view.store %c0_i32, %out_header[2] : i32, view<4xi32>
   view.store %c0_i32, %out_header[3] : i32, view<4xi32>
+  kernel.return
+}
+
+
+// Appends a span's consumed generated tokens (positions from the request's first sampled position) to
+// the request's (token, count) list in its recurrent slot: header {request id, first generated
+// position, entries} then 8192 entries. Only spans with penalties (flag bit 0) are touched.
+kernel.def export("g_penalty_commit") @g_penalty_commit(%spans: index) {
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  kernel.launch.config workgroups(%spans, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
+} launch(%spans_arg: index, %tokens_arg: index, %metadata: buffer, %committed: buffer, %origins: buffer, %arena: buffer, %ids: buffer) {
+  %spans = index.assume %spans_arg [range(%spans_arg, 1, 8192)] : index
+  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+  %span_id = kernel.workgroup.id<x> : index
+  %span = index.assume %span_id [lt(%span_id, %spans)] : index
+  %lane_id = kernel.workitem.id<x> : index
+  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
+  %zero = index.constant 0 : offset
+  %c16 = index.constant 16 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c256 = index.constant 256 : index
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %false = scalar.constant false : i1
+  %big = scalar.constant 2147483647 : i32
+  %header = buffer.view %metadata[%zero] : buffer -> view<4xi32>
+  %count32 = view.load %header[0] : view<4xi32> -> i32
+  %count_bound = scalar.assume %count32 [range(%count32, 0, 8192)] : i32
+  %count = index.cast %count_bound : i32 to index
+  %live_span = index.cmp ult, %span, %count : index
+  scf.if %live_span {
+    %side_stride = index.constant 32 : offset
+    %packet_bytes = index.constant 36 : offset
+    %live_bytes = index.scale %count, %packet_bytes : index, offset -> offset
+    %sides_at = index.add %c16, %live_bytes : offset
+    %span_side = index.scale %span, %side_stride : index, offset -> offset
+    %side_at = index.add %sides_at, %span_side : offset
+    %side = buffer.view %metadata[%side_at] : buffer -> view<8xi32>
+    %side_flags = view.load %side[5] : view<8xi32> -> i32
+    %history_bit = scalar.andi %side_flags, %c1_i32 : i32
+    %history = scalar.cmpi ne, %history_bit, %c0_i32 : i32
+    scf.if %history {
+      %request = view.load %side[4] : view<8xi32> -> i32
+      %packets = buffer.view %metadata[%c16] : buffer -> view<[%spans]x9xi32>
+      %crecords = buffer.view %committed[%c16] : buffer -> view<[%spans]x9xi32>
+      %start32 = view.load %packets[%span, 1] : view<[%spans]x9xi32> -> i32
+      %row32 = view.load %packets[%span, 3] : view<[%spans]x9xi32> -> i32
+      %cursor32 = view.load %packets[%span, 4] : view<[%spans]x9xi32> -> i32
+      %flags = view.load %packets[%span, 6] : view<[%spans]x9xi32> -> i32
+      %consumed32 = view.load %crecords[%span, 0] : view<[%spans]x9xi32> -> i32
+      %selected_bit = scalar.andi %flags, %c1_i32 : i32
+      %selected = scalar.cmpi ne, %selected_bit, %c0_i32 : i32
+      %row_bound = scalar.assume %row32 [range(%row32, 0, 2147483646)] : i32
+      %row = index.cast %row_bound : i32 to index
+      %penalty_base = index.constant 33227008 : offset
+      %reader, %writer, %fresh = func.call @g_gdn_slots(%origins, %row, %start32, %penalty_base) : (buffer, index, i32, offset) -> (offset, offset, i1)
+      %old_state = buffer.view %arena[%reader] : buffer -> view<4xi32>
+      %holder = view.load %old_state[0] : view<4xi32> -> i32
+      %gen_start = view.load %old_state[1] : view<4xi32> -> i32
+      %stored = view.load %old_state[2] : view<4xi32> -> i32
+      %same = scalar.cmpi eq, %holder, %request : i32
+      %kept = scalar.cmpi eq, %fresh, %false : i1
+      %valid = scalar.andi %same, %kept : i1
+      %capacity32 = scalar.constant 8192 : i32
+      %stored_capped = scalar.minui %stored, %capacity32 : i32
+      %n_old32 = scf.select %valid, %stored_capped, %c0_i32 : i32
+      %n_old_bound = scalar.assume %n_old32 [range(%n_old32, 0, 8192)] : i32
+      %n_old = index.cast %n_old_bound : i32 to index
+      %gen_old = scf.select %valid, %gen_start, %big : i32
+      %limit = scalar.addi %start32, %consumed32 : i32
+      %unset = scalar.cmpi eq, %gen_old, %big : i32
+      %begins = scalar.andi %selected, %unset : i1
+      %gen = scf.select %begins, %limit, %gen_old : i32
+      %list_skip = index.constant 256 : offset
+      %old_at = index.add %reader, %list_skip : offset
+      %new_at = index.add %writer, %list_skip : offset
+      %old_list = buffer.view %arena[%old_at] : buffer -> view<8192x2xi32>
+      %list = buffer.view %arena[%new_at] : buffer -> view<8192x2xi32>
+      %moved = index.cmp ne, %reader, %writer : offset
+      scf.if %moved {
+        scf.for %e = [%lane to %n_old step %c256] {
+          %eb = index.assume %e [range(%e, 0, 8191)] : index
+          %entry_token = view.load %old_list[%eb, %c0] : view<8192x2xi32> -> i32
+          %entry_times = view.load %old_list[%eb, %c1] : view<8192x2xi32> -> i32
+          view.store %entry_token, %list[%eb, %c0] : i32, view<8192x2xi32>
+          view.store %entry_times, %list[%eb, %c1] : i32, view<8192x2xi32>
+        }
+      }
+      kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+      %mixed_word = view.load %header[2] : view<4xi32> -> i32
+      %mixed = scalar.cmpi ne, %mixed_word, %c0_i32 : i32
+      %c8 = index.constant 8 : index
+      %id_stride = scf.select %mixed, %c8, %c1 : index
+      %n_ids = index.mul %tokens, %id_stride : index
+      %ids_flat = buffer.view %ids[%zero] : buffer -> view<[%n_ids]xi32>
+      %skip_raw = scalar.subi %gen, %start32 : i32
+      %skip_low = scalar.maxsi %skip_raw, %c0_i32 : i32
+      %consumed_low = scalar.maxsi %consumed32, %c0_i32 : i32
+      %skip32 = scalar.minsi %skip_low, %consumed_low : i32
+      %skip_bound = scalar.assume %skip32 [range(%skip32, 0, 8192)] : i32
+      %consumed_bound = scalar.assume %consumed_low [range(%consumed_low, 0, 8192)] : i32
+      %cursor_bound = scalar.assume %cursor32 [range(%cursor32, 0, 8191)] : i32
+      %skip = index.cast %skip_bound : i32 to index
+      %consumed = index.cast %consumed_bound : i32 to index
+      %cursor = index.cast %cursor_bound : i32 to index
+      %first = index.cmp eq, %lane, %c0 : index
+      %n_final32 = scf.for %i = [%skip to %consumed step %c1](%n_now32 = %n_old32 : i32) -> (i32) {
+        %slot = index.add %cursor, %i : index
+        %slot_word = index.mul %slot, %id_stride : index
+        %slot_bound = index.assume %slot_word [lt(%slot_word, %n_ids)] : index
+        %input = view.load %ids_flat[%slot_bound] : view<[%n_ids]xi32> -> i32
+        %n_now_bound = scalar.assume %n_now32 [range(%n_now32, 0, 8192)] : i32
+        %n_now = index.cast %n_now_bound : i32 to index
+        %found_local = scf.for %e = [%lane to %n_now step %c256](%best = %big : i32) -> (i32) {
+          %eb = index.assume %e [range(%e, 0, 8191)] : index
+          %entry_token = view.load %list[%eb, %c0] : view<8192x2xi32> -> i32
+          %hit = scalar.cmpi eq, %entry_token, %input : i32
+          %e32 = index.cast %eb : index to i32
+          %pick = scf.select %hit, %e32, %best : i32
+          %lower = scalar.minsi %pick, %best : i32
+          scf.yield %lower : i32
+        }
+        %found = kernel.workgroup.reduce<minsi> %found_local : i32
+        %present = scalar.cmpi ne, %found, %big : i32
+        %room = scalar.cmpi ult, %n_now32, %capacity32 : i32
+        %absent = scalar.cmpi eq, %present, %false : i1
+        %appends = scalar.andi %absent, %room : i1
+        scf.if %first {
+          scf.if %present {
+            %found_bound = scalar.assume %found [range(%found, 0, 8191)] : i32
+            %fi = index.cast %found_bound : i32 to index
+            %times = view.load %list[%fi, %c1] : view<8192x2xi32> -> i32
+            %times_next = scalar.addi %times, %c1_i32 : i32
+            view.store %times_next, %list[%fi, %c1] : i32, view<8192x2xi32>
+          }
+          scf.if %appends {
+            %append_bound = scalar.assume %n_now32 [range(%n_now32, 0, 8191)] : i32
+            %ai = index.cast %append_bound : i32 to index
+            view.store %input, %list[%ai, %c0] : i32, view<8192x2xi32>
+            view.store %c1_i32, %list[%ai, %c1] : i32, view<8192x2xi32>
+          }
+        }
+        kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+        %grown = scalar.addi %n_now32, %c1_i32 : i32
+        %n_next = scf.select %appends, %grown, %n_now32 : i32
+        scf.yield %n_next : i32
+      }
+      scf.if %first {
+        %new_state = buffer.view %arena[%writer] : buffer -> view<4xi32>
+        view.store %request, %new_state[0] : i32, view<4xi32>
+        view.store %gen, %new_state[1] : i32, view<4xi32>
+        view.store %n_final32, %new_state[2] : i32, view<4xi32>
+      }
+    }
+  }
   kernel.return
 }
 
@@ -103741,7 +104111,8 @@ command.def public target(@device) @llm_advance() launch(%weights: buffer, %x: b
   scf.if %ring_sharded {
     command.launch @llm_peer_head[%spans](%metadata, %logits, %partials, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   }
-  kernel.launch @g_head_select[%spans](%spans, %metadata, %partials, %logits, %outputs) : [index](index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_head_select[%spans](%spans, %t, %metadata, %partials, %logits, %outputs, %metadata, %origins, %arena, %tokens) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @g_penalty_commit[%spans](%spans, %t, %metadata, %metadata, %origins, %arena, %tokens) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
   // Opt-in logits readback: folded away unless the card config sets llm.logits (default stages are identical without it).
   %logits_on = config.get @llm.logits : i1
   scf.if %logits_on {
@@ -120183,7 +120554,8 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   %rows = index.min %span_rows, %t : index
   %c36_o = index.constant 36 : offset
   %c16_o = index.constant 16 : offset
-  %rows_records = index.scale %rows, %c36_o : index, offset -> offset
+  %c68_o = index.constant 68 : offset
+  %rows_records = index.scale %rows, %c68_o : index, offset -> offset
   %rows_meta_size = index.add %rows_records, %c16_o : offset
   %rows_meta = buffer.alloca<global> align(256) %rows_meta_size : buffer
   %c4_o = index.constant 4 : offset
@@ -120225,8 +120597,9 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   scf.if %ring_sharded {
     command.launch @llm_peer_head[%rows](%rows_meta, %vlogits, %vpartials, %ring_own, %ring_peer, %ring_flags, %ring_digest) : [index](buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   }
-  kernel.launch @g_head_select[%rows](%rows, %rows_meta, %vpartials, %vlogits, %predictions) : [index](index, buffer, buffer, buffer, buffer)
+  kernel.launch @g_head_select[%rows](%rows, %t, %rows_meta, %vpartials, %vlogits, %predictions, %metadata, %origins, %arena, %tokens) : [index](index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_spec_accept(%spans, %rows, %t, %metadata, %tokens, %predictions, %results, %committed, %replay) : (index, index, index, buffer, buffer, buffer, buffer, buffer, buffer)
+  kernel.launch @g_penalty_commit[%spans](%spans, %t, %metadata, %committed, %origins, %arena, %tokens) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
   kernel.launch @g_ple_commit[%spans](%t, %spans, %committed, %origins, %arena, %tokens, %ple_gvn_1) : [index](index, index, buffer, buffer, buffer, buffer, buffer)
   scf.if %not_gated {
   // ---- gated delta-net replay: conv + recurrence over the accepted speculative inputs, published

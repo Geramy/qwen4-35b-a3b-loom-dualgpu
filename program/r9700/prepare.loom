@@ -216,10 +216,10 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %stage_bytes = index.scale %stage_slots, %c4_off : index, offset -> offset
   %header_bytes = index.constant 128 : offset
   %control_bytes = index.constant 2688 : offset
-  // Then one 16-byte sampling record per resident row (control.loom @bind_request).
+  // Then one 48-byte sampling record per resident row (control.loom @bind_request).
   %bounded_rows = scalar.assume %rows [range(%rows, 1, 1048576)] : i64
   %row_count = index.cast %bounded_rows : i64 to index
-  %record_bytes = index.constant 16 : offset
+  %record_bytes = index.constant 48 : offset
   %sampling_bytes = index.scale %row_count, %record_bytes : index, offset -> offset
   %state_bytes = index.add %control_bytes, %sampling_bytes : offset
   %state = buffer.alloca<private> align(8) %state_bytes : buffer
