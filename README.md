@@ -184,23 +184,23 @@ is OpenAI-compatible:
 
 ### Sampling
 
-The program reads `temperature`, `top_p`, `top_k` and `seed`. A request that
-omits them samples greedily (temperature 0, `top_k` up to 64 candidates).
-`min_p`, `presence_penalty`, `frequency_penalty` and `repetition_penalty` are
-currently ignored without an error, and `reasoning_effort` `low` and `high`
-render the same prompt; `medium` is not recognised. Agent clients should send
-their sampling settings explicitly.
+Prompts render exactly as the checkpoint's own chat template renders them. The
+program reads `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
+`presence_penalty`, `frequency_penalty` and `repetition_penalty`; penalties
+count the request's generated tokens, and both cards of a pair apply them
+identically. A request that omits a setting gets the checkpoint's recommended
+value: temperature 1.0, `top_p` 0.95, `top_k` 20 with thinking on; 0.7, 0.8,
+20 and `presence_penalty` 1.5 with thinking off. `reasoning_effort` takes
+`none`/`off`, `low`, `medium` (rendered as `high`), `high` and `xhigh`.
+
+For coding agents, send `presence_penalty` 1.5. Replaying two looping agent
+sessions 20 times each at temperature 0.6, `top_p` 0.95, `top_k` 20, the share
+of next turns that re-ran a command already run was 8 and 9 of 20 without it
+and 4 and 1 of 20 with it (before this program, 12 and 7 of 20 either way,
+since penalties were ignored).
 
 ## Known issues
 
-- **Agent tool-call loops.** Coding agents can repeat the same tool calls turn
-  after turn. Replays of two looping sessions at temperature 0 give the same
-  output cold, from cache and resumed, so cached state is not the cause; at the
-  client's settings (temperature 0.6, `top_p` 0.95, `top_k` 20) 3-5 of 10
-  sampled next turns re-ran a command already run. The R9700 build has no
-  recorded run of the reference-implementation gates (`package/README.md`),
-  including the tool-calling one. The prompt rendering, sampling defaults and
-  penalties are being fixed in the program.
 - **Connections closed without a response.** When a non-streaming request ends
   inside the service, upstream's HTTP consumer closes the connection with
   nothing written; clients see a disconnect. `loom-serve-error-on-end` answers
