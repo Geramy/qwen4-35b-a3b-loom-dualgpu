@@ -837,38 +837,38 @@ func.def @with_instructions(%instructions: buffer, %body: buffer) -> (buffer) {
   func.return %value : buffer
 }
 
-// Thinking: default, then enable_thinking, chat_template_kwargs (enable_thinking, reasoning_effort), reasoning_effort.
+// Thinking is on unless enable_thinking or reasoning_effort, top-level or in chat_template_kwargs, turns it off.
 func.def @request_thinking(%request: buffer) -> (i1) {
   %zero64 = scalar.constant 0 : i64
   %false = scalar.constant false : i1
+  %true = scalar.constant true : i1
+  %string_type = scalar.constant 0 : i64
   %request_bytes = buffer.length %request
   %request_length = index.cast %request_bytes : offset to i64
-  %toggle = scalar.constant true : i1
-  %think_default = scalar.constant true : i1
   %thinking_key = global.load @thinking_key : buffer
   %kwargs_key = global.load @kwargs_key : buffer
   %effort_key = global.load @effort_key : buffer
   %f1, %b1, %l1, %t1 = func.call @json_lookup(%request, %zero64, %request_length, %thinking_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
-  %think1 = func.call @thinking_value(%request, %f1, %b1, %l1, %t1, %false, %think_default) : (buffer, i1, i64, i64, i64, i1, i1) -> (i1)
-  %fk, %bk, %lk, %tk = func.call @json_lookup(%request, %zero64, %request_length, %kwargs_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
-  %string_type = scalar.constant 0 : i64
-  %true = scalar.constant true : i1
-  %think2 = scf.if %fk -> (i1) {
-    %f2, %b2, %l2, %t2 = func.call @json_lookup(%request, %bk, %lk, %thinking_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
-    %value = func.call @thinking_value(%request, %f2, %b2, %l2, %t2, %false, %think1) : (buffer, i1, i64, i64, i64, i1, i1) -> (i1)
-    %fx, %bx, %lx, %tx = func.call @json_lookup(%request, %bk, %lk, %effort_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
-    %kwargs_effort_string = scalar.cmpi eq, %tx, %string_type : i64
-    %use_kwargs_effort = scalar.andi %fx, %kwargs_effort_string : i1
-    %selected = func.call @thinking_value(%request, %use_kwargs_effort, %bx, %lx, %tx, %true, %value) : (buffer, i1, i64, i64, i64, i1, i1) -> (i1)
-    scf.yield %selected : i1
-  } else {
-    scf.yield %think1 : i1
-  }
+  %top_toggle = func.call @thinking_value(%request, %f1, %b1, %l1, %t1, %false, %true) : (buffer, i1, i64, i64, i64, i1, i1) -> (i1)
   %fe, %be, %le, %te = func.call @json_lookup(%request, %zero64, %request_length, %effort_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
   %effort_string = scalar.cmpi eq, %te, %string_type : i64
   %use_effort = scalar.andi %fe, %effort_string : i1
-  %think3 = func.call @thinking_value(%request, %use_effort, %be, %le, %te, %true, %think2) : (buffer, i1, i64, i64, i64, i1, i1) -> (i1)
-  %thinking = scf.select %toggle, %think3, %think_default : i1
+  %top_effort = func.call @thinking_value(%request, %use_effort, %be, %le, %te, %true, %true) : (buffer, i1, i64, i64, i64, i1, i1) -> (i1)
+  %fk, %bk, %lk, %tk = func.call @json_lookup(%request, %zero64, %request_length, %kwargs_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
+  %kwargs = scf.if %fk -> (i1) {
+    %f2, %b2, %l2, %t2 = func.call @json_lookup(%request, %bk, %lk, %thinking_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
+    %toggle = func.call @thinking_value(%request, %f2, %b2, %l2, %t2, %false, %true) : (buffer, i1, i64, i64, i64, i1, i1) -> (i1)
+    %fx, %bx, %lx, %tx = func.call @json_lookup(%request, %bk, %lk, %effort_key) : (buffer, i64, i64, buffer) -> (i1, i64, i64, i64)
+    %kwargs_effort_string = scalar.cmpi eq, %tx, %string_type : i64
+    %use_kwargs_effort = scalar.andi %fx, %kwargs_effort_string : i1
+    %effort = func.call @thinking_value(%request, %use_kwargs_effort, %bx, %lx, %tx, %true, %true) : (buffer, i1, i64, i64, i64, i1, i1) -> (i1)
+    %both = scalar.andi %toggle, %effort : i1
+    scf.yield %both : i1
+  } else {
+    scf.yield %true : i1
+  }
+  %top = scalar.andi %top_toggle, %top_effort : i1
+  %thinking = scalar.andi %top, %kwargs : i1
   func.return %thinking : i1
 }
 
