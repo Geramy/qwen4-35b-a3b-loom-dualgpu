@@ -15,8 +15,9 @@ docs/      notes and measurements
 The unmodified single-card package is on the `upstream` branch:
 `git diff upstream main -- program`.
 
-The weights are the GGUF checkpoint named in `package/model.json.lock` (36 GB
-Q4_K_M, an MTP draft and a vision projector); they are not stored in git.
+The weights are the GGUF files named in `package/model.json.lock` (Unsloth's
+36 GB UD-Q4_K_XL in two parts, ggml-org's MTP draft and vision projector); they
+are not stored in git.
 
 ## Serving stack
 
@@ -39,8 +40,10 @@ systemctl --user enable --now qwen4-serve qwen4-router qwen4-watchdog  # boot st
 ```
 
 - `WEIGHTS_DIR` holds the files named in `package/model.json.lock`:
-  `Qwen4-35B-A3B-Q4_K_M.gguf`, `mtp-Qwen4-35B-A3B-Q4_K_M.gguf`,
-  `mmproj-Qwen4-35B-A3B-BF16.gguf` and `tokenizer.json`. Pass `TOKENIZER=path`
+  `Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf`,
+  `Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf`,
+  `mtp-Qwen4-35B-A3B-Q4_K_M.gguf`, `mmproj-Qwen4-35B-A3B-BF16.gguf`,
+  `tokenizer.json`, and for now `Qwen4-35B-A3B-Q4_K_M.gguf`. Pass `TOKENIZER=path`
   if the tokenizer lives elsewhere.
 - `install.sh` writes everything under `~/qwen4/service`: the package
   (`pkg/`, with `parameter` linked to `WEIGHTS_DIR`), the binaries (`bin/`),
