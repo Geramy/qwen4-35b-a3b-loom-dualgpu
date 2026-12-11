@@ -50,10 +50,12 @@ systemctl --user enable --now qwen4-serve qwen4-router qwen4-watchdog  # boot st
   the descriptors, the K/V spill directory, the watchdog and the three user
   units.
 - `deploy/gfx1100/devices.json` pins the cards (`amdgpu://0` and `amdgpu://3`)
-  and the pools: an 18 GiB elastic model pool, a 24 GiB fixed K/V pool and an
-  uncached ring pool per card. The model pool cannot shrink (requests are refused
-  below 17.875 GiB) and the K/V pool cannot grow without leaving under 2.9 GB of
-  VRAM free per card when the model pool is full.
+  and the pools: a 16,576 MiB elastic model pool, a 26,422 MiB fixed K/V pool
+  (2,024,496 tokens at 32 rows) and an uncached ring pool per card. The model
+  pool registers from 14,848 MiB and fills to its cap under load; the K/V pool
+  cannot grow without leaving under about 2.97 GB of VRAM free per card.
+  Resize both together, then re-run golden, `harness/bench.py` and
+  `harness/kvtest.py` while sampling free VRAM.
 - `deploy-s0.json`/`deploy-s1.json` are the two shards: 32 rows, 262,144-token
   context (the program's maximum), MTP drafting. K/V is parked to RAM, then disk,
   only when the K/V pool needs room. The budgets apply per shard: 20% of host

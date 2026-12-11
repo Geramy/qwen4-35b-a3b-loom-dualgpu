@@ -11,7 +11,7 @@
 set -u
 S=$HOME/qwen4/service
 total=$(cat /sys/fs/cgroup/memory.max 2>/dev/null)
-case "$total" in ''|max) total=$(( $(awk '/^MemTotal:/{s+=$4} END{print s}' /sys/devices/system/node/node*/meminfo) * 1024 ));; esac
+case "$total" in ''|max) total=$(( $(awk '$3=="MemTotal:"{s+=$4} END{print s}' /sys/devices/system/node/node*/meminfo) * 1024 ));; esac
 LIMIT_KB=$(( total / 1024 * ${LIMIT_PERCENT:-42} / 100 ))
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 while true; do

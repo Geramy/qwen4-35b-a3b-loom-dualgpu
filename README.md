@@ -15,6 +15,7 @@ Decode in tokens/s summed over all streams, prefill in prompt tokens/s.
 | MTP drafting | 2 | 315.8 | 318.8 | 488.4 | 744.1 | 931.0 | 1,449.1 | 8,191 |
 | no drafting | 1 | 156.1 | 252.4 | 395.0 | 560.2 | 693.1 | 763.1 | 6,323 |
 | no drafting | 2 | 191.5 | 322.4 | 496.5 | 762.7 | 948.6 | 1,065.5 | 8,378 |
+| MTP drafting, UD-Q4_K_XL | 2 | 278.3 | 279.7 | 427.4 | 636.4 | 838.5 | 1,328.7 | 8,402 |
 
 | Radeon AI PRO R9700 (gfx1201) | cards | 1 stream | 2 streams | 4 streams | 8 streams | 16 streams | 32 streams | prefill |
 |---|---|---|---|---|---|---|---|---|
@@ -46,7 +47,18 @@ above no longer reproduces with its own build on this host (853.0 against
 holding the parked K/V of a long load measures lower again (prefill about
 6,060).
 
-W7900: Q4_K_M, 32 rows, 8k context, `loom-serve` built by `scripts/build_hrx.sh`,
+W7900 UD-Q4_K_XL row: one run of `harness/bench.py` on 2026-12-11 with the
+production `deploy/gfx1100` (32 rows, 16,576 MiB model pool and 26,422 MiB K/V
+pool per card, 262,144-token context) and `w7900-serve`; prefill is the median
+of three 1,667-token prompts. `harness/golden_compare.py` against
+`harness/ref-udxl.json` passes. Under `harness/kvtest.py` with 32 users at
+60-100k tokens (2,835,060 prompt tokens against a 2,024,496-token pool), 32 of
+32 answered correctly on both turns with no failures and no foreign answers,
+42 suspensions and 42 resumes on each card, and 2,756,995 of 2,836,116
+second-turn tokens came from cache. The lowest free VRAM on either card was
+2,965,774,336 bytes (2 s sampling) and card memory peaked at 97 C.
+
+W7900 Q4_K_M rows: 32 rows, 8k context, `loom-serve` built by `scripts/build_hrx.sh`,
 measured 2026-12-08 with `harness/bench.py`, before the per-card K/V and the
 262,144-token context below (those change no arithmetic at short context).
 
@@ -77,13 +89,17 @@ only for speculative tokens. The lowest free VRAM on any card during a 32-agent 
 
 Each conversation can hold up to **262,144 tokens**. Each card stores only its
 own attention head's K/V and its own half of the recurrent state, 12,288 bytes
-of K/V per token including the draft layer. On the W7900 the 24 GiB K/V pool
-per card holds 1,867,408 tokens at 32 rows (as reported by loom-serve): for
-example 7 conversations at 262k, 28 at 65k, or 16 at 16k plus 4 at 200k, since
-conversations share one pool. The model pool needs its 18 GiB cap (both the
-2026-12-08 and current builds refuse requests below 17.875 GiB), and 24 GiB
-keeps about 2.9 GB of VRAM free per card with the model pool full; under load
-the cards peaked at 45.37 of 48.30 GB. Recall was checked by needle at
+of K/V per token including the draft layer. On the W7900 with UD-Q4_K_XL and
+32 rows, the 26,422 MiB K/V pool per card holds **2,024,496 tokens** (measured
+`pool_capacity`), 7.7 full 262,144-token conversations per pair: for example 7
+at 262k, 30 at 65k, or 16 at 16k plus 5 at 200k, since conversations share one
+pool. Its fixed per-row state is 2,828,488,704 bytes at 32 rows (pool bytes
+minus tokens times 12,288, the same at 24 GiB and 26,422 MiB). The model pool
+registers and answers at 14,848 MiB and is set to 16,576 MiB, about 1.8 GB above
+that for runtime workspace; under load it fills to its cap and the cards keep
+about 2.97 GB of their 48.30 GB free. Eight full conversations would need 852
+MiB more K/V per card, leaving about 2.07 GB free (derived), below the R9700's
+measured 2.6 GB floor. Recall was checked by needle at
 68,345, 136,515 and 214,606 prompt tokens; prefill runs at 4,882 tokens/s at 34k
 and 2,274 at 137k.
 
@@ -216,21 +232,18 @@ from `unsloth/Qwen4-35B-A3B-GGUF` at revision
 `mtp-Qwen4-35B-A3B-Q4_K_M.gguf`, `mmproj-Qwen4-35B-A3B-BF16.gguf` and
 `tokenizer.json` from the `checkpoint` origin. `Qwen4-35B-A3B-Q4_K_M.gguf` is
 read only by the single-card `chat` service, which neither deploy registers;
-keep it in `WEIGHTS_DIR` until a start without it has been tried.
+the W7900 service starts and serves without it.
 
-The W7900 deploy uses the same program and `chat-r9700` preset as the R9700,
-with 32 rows, an 18 GiB model pool and a 26 GiB K/V pool per card. The UD
-program has not yet run on gfx1100: its new Q8_0 and Q5_K kernels compile for
-RDNA3, and with 12.0 GiB of parameters the 18 GiB model pool leaves about
-6 GiB for the 32-row command workspace, which has not been measured. Check it
-with one request after the start (registration fails with code 8 if it does
-not fit), then `PORT=8001 MODEL=qwen4-35b-a3b python3 -I harness/golden.py
+The W7900 deploy uses the same program and `chat-r9700` preset as the R9700.
+After a start, check one request (registration fails with code 8 if the model
+pool is too small; the first request can answer 503 UNAVAILABLE until shard 1
+has activated), then `PORT=8001 MODEL=qwen4-35b-a3b python3 -I harness/golden.py
 run.json` and `python3 -I harness/golden_compare.py run.json
 harness/ref-udxl.json`, which compares with llama.cpp's greedy answers on the
-same checkpoint (`harness/golden_ref.py` made them), and a load before serving
-traffic. The service runs one tensor-parallel replica on GPUs
-0 and 3 (32 rows, 262,144-token context, MTP drafting, an 18 GiB model pool and
-a 24 GiB K/V pool per card, K/V parked to RAM and disk under pressure) behind
+same checkpoint (`harness/golden_ref.py` made them). The service runs one
+tensor-parallel replica on GPUs 0 and 3 (32 rows, 262,144-token context, MTP
+drafting, a 16,576 MiB model pool and a 26,422 MiB K/V pool per card, K/V
+parked to RAM and disk under pressure) behind
 `loom-router` on port 8000, as model `qwen4-35b-a3b`. On both hosts
 `qwen4-watchdog` restarts a replica, parking still on, whose shard has failed or
 stalled (a request running 15 minutes, or a queue waiting 3 minutes with nothing
