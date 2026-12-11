@@ -3266,7 +3266,7 @@ func.def public @epoch(%control_state: buffer, %shape: i32, %proposes: i32, %ver
   %ple_key = buffer.constant utf8("per_layer_token_embd.weight") : buffer
   %ple_file, %ple_file_offset, %ple_h0_len = func.call @ple_parameter_file(%ple_source, %ple_key) : (i32, buffer) -> (ref<@HalFile>, i64, i64)
   %ple_file_ptr = ref.borrow %ple_file : ref<@HalFile> -> ptr<@HalFile>
-  %ple_span = scalar.constant 14080315392 : i64
+  %ple_span = scalar.constant 11520258048 : i64
   %ple_files = view.alloca<private> : view<1xptr<@HalFile>>
   %ple_file_windows = view.alloca<private> : view<2xi64>
   %ple_buffers = view.alloca<private> : view<1xptr<@HalBuffer>>
