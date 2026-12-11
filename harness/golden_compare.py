@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 # usage: golden_compare.py RUN.json REFERENCE.json
 # Compares golden.py serial answers with a reference from another engine: the
-# prompt token count must match exactly and the key facts must hold; the text
-# is reported as the length of the common prefix, since two engines agree only
-# up to their first near-tied token.
+# prompt token count must match exactly and the key facts must hold wherever
+# they hold in the reference; the text is reported as the length of the common
+# prefix, since two engines agree only up to their first near-tied token.
 import json
+import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from golden import holds
 
@@ -24,7 +27,7 @@ def main():
     for i, (x, y) in enumerate(zip(run, ref)):
         same_prompt = x["prompt_tokens"] == y["prompt_tokens"]
         facts = holds(i, x)
-        ok &= same_prompt and facts
+        ok &= same_prompt and (facts or not holds(i, y))
         tx = x["reasoning"] + "\x00" + x["content"]
         ty = y["reasoning"] + "\x00" + y["content"]
         n = common(tx, ty)

@@ -3,7 +3,10 @@
 # The four golden prompts, serially and twice, against any OpenAI-compatible
 # server; writes the "serial" and "again" sections golden.py reads.
 import json
+import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from golden import PROMPTS, ask
 
