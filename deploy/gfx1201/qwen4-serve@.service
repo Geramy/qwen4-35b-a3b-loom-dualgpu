@@ -14,6 +14,7 @@ TimeoutStopSec=600
 StandardOutput=append:%h/qwen4/service/%i/loom-serve.log
 StandardError=append:%h/qwen4/service/%i/loom-serve.log
 LimitMEMLOCK=infinity
+MemoryHigh=56G
 LimitNOFILE=1048576
 
 [Install]

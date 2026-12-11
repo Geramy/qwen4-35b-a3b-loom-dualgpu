@@ -4,12 +4,15 @@
 # longer than STALL_SECONDS (default 900; a wedged ring never finishes one) or a
 # queue that waited QUEUE_STALL_SECONDS (default 180) with nothing running or the shard idle,
 # saving its status and metrics first, and restart it the same way if its
-# loom-serve's resident host memory passes LIMIT_PERCENT of host RAM (default 46:
-# each replica parks up to 40% of RAM and the process needs a few GB besides).
+# unreclaimable memory (cgroup anon + shmem + kernel, which counts pinned host
+# buffers that VmRSS can miss) passes LIMIT_PERCENT of the container's memory
+# limit (default 42: each replica parks up to 40% and needs a few GB besides).
 # Parking is never turned off.
 set -u
 S=$HOME/qwen4/service
-LIMIT_KB=$(( $(awk '/^MemTotal:/{print $2}' /proc/meminfo) * ${LIMIT_PERCENT:-46} / 100 ))
+total=$(cat /sys/fs/cgroup/memory.max 2>/dev/null)
+case "$total" in ''|max) total=$(( $(awk '/^MemTotal:/{s+=$4} END{print s}' /sys/devices/system/node/node*/meminfo) * 1024 ));; esac
+LIMIT_KB=$(( total / 1024 * ${LIMIT_PERCENT:-42} / 100 ))
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 while true; do
   for r in a b; do
@@ -34,14 +37,15 @@ sys.exit(0 if bad else 1)' "${STALL_SECONDS:-900}" "${QUEUE_STALL_SECONDS:-180}"
       systemctl --user restart qwen4-serve@$r
       continue
     fi
-    rss=$(awk '/^VmRSS:/{print $2}' /proc/$pid/status 2>/dev/null || echo 0)
+    cg=/sys/fs/cgroup$(systemctl --user show -p ControlGroup --value qwen4-serve@$r)
+    rss=$(awk '$1=="anon"||$1=="shmem"||$1=="kernel"{s+=$2} END{print int(s/1024)}' $cg/memory.stat 2>/dev/null)
     if [ "${rss:-0}" -gt "$LIMIT_KB" ]; then
-      echo "$(date -Is) replica $r loom-serve rss ${rss} kB over ${LIMIT_KB} kB; restarting" >> $S/watchdog.log
+      echo "$(date -Is) replica $r loom-serve memory ${rss} kB over ${LIMIT_KB} kB; restarting" >> $S/watchdog.log
       t=$(date +%Y%m%dT%H%M%S)
       cp $S/$r/loom-serve.log $S/$r/loom-serve.$t.log
       curl -s -m 10 "http://127.0.0.1:$port/v1/status" > $S/$r/status.$t.json
       curl -s -m 10 "http://127.0.0.1:$port/metrics" > $S/$r/metrics.$t.txt
-      grep -E "^(Vm|Rss)" /proc/$pid/status > $S/$r/memory.$t.txt
+      { grep -E "^(Vm|Rss)" /proc/$pid/status; cat $cg/memory.stat; } > $S/$r/memory.$t.txt
       systemctl --user reset-failed qwen4-serve@$r 2>/dev/null
       systemctl --user restart qwen4-serve@$r
     fi
