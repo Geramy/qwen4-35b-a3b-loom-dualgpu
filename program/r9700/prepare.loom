@@ -209,6 +209,13 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
     %direct = func.call @source(%empty, %weights) : (buffer, buffer) -> (i32)
     scf.yield %direct : i32
   }
+  %draft_source = scf.if %card -> (i32) {
+    %dscope = global.load @draft_scope : buffer
+    %dscoped = func.call @source_scope(%dscope) : (buffer) -> (i32)
+    scf.yield %dscoped : i32
+  } else {
+    scf.yield %checkpoint : i32
+  }
   %bounded_count = scalar.assume %shape_count [range(%shape_count, 1, 128)] : i64
   %count = index.cast %bounded_count : i64 to index
   %c4_off = index.constant 4 : offset
@@ -327,7 +334,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
       %pstage_b0 = scalar.constant 0 : i32
       func.call @parameter(%pstage, %pstage_b0, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
       %pstage_b1 = scalar.constant 1 : i32
-      func.call @parameter(%pstage, %pstage_b1, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+      func.call @parameter(%pstage, %pstage_b1, %c0_source, %draft_source, %policy) : (i32, i32, i32, i32, buffer)
       %pstage_b2 = scalar.constant 2 : i32
       func.call @parameter(%pstage, %pstage_b2, %c0_source, %checkpoint, %head_policy) : (i32, i32, i32, i32, buffer)
 
@@ -359,27 +366,27 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
       %wstage_b0 = scalar.constant 0 : i32
       func.call @parameter(%wstage, %wstage_b0, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
       %wstage_b1 = scalar.constant 1 : i32
-      func.call @parameter(%wstage, %wstage_b1, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+      func.call @parameter(%wstage, %wstage_b1, %c0_source, %draft_source, %policy) : (i32, i32, i32, i32, buffer)
       %wstage_b2 = scalar.constant 2 : i32
-      func.call @parameter(%wstage, %wstage_b2, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+      func.call @parameter(%wstage, %wstage_b2, %c0_source, %draft_source, %policy) : (i32, i32, i32, i32, buffer)
       %wstage_b3 = scalar.constant 3 : i32
-      func.call @parameter(%wstage, %wstage_b3, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+      func.call @parameter(%wstage, %wstage_b3, %c0_source, %draft_source, %policy) : (i32, i32, i32, i32, buffer)
       %wstage_b4 = scalar.constant 4 : i32
-      func.call @parameter(%wstage, %wstage_b4, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+      func.call @parameter(%wstage, %wstage_b4, %c0_source, %draft_source, %policy) : (i32, i32, i32, i32, buffer)
       %wstage_b5 = scalar.constant 5 : i32
-      func.call @parameter(%wstage, %wstage_b5, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+      func.call @parameter(%wstage, %wstage_b5, %c0_source, %draft_source, %policy) : (i32, i32, i32, i32, buffer)
       %wstage_b6 = scalar.constant 6 : i32
-      func.call @parameter(%wstage, %wstage_b6, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+      func.call @parameter(%wstage, %wstage_b6, %c0_source, %draft_source, %policy) : (i32, i32, i32, i32, buffer)
       %wstage_b7 = scalar.constant 7 : i32
-      func.call @parameter(%wstage, %wstage_b7, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+      func.call @parameter(%wstage, %wstage_b7, %c0_source, %draft_source, %policy) : (i32, i32, i32, i32, buffer)
       %wstage_b8 = scalar.constant 8 : i32
-      func.call @parameter(%wstage, %wstage_b8, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+      func.call @parameter(%wstage, %wstage_b8, %c0_source, %draft_source, %policy) : (i32, i32, i32, i32, buffer)
       %wstage_b9 = scalar.constant 9 : i32
-      func.call @parameter(%wstage, %wstage_b9, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+      func.call @parameter(%wstage, %wstage_b9, %c0_source, %draft_source, %policy) : (i32, i32, i32, i32, buffer)
       %wstage_b10 = scalar.constant 10 : i32
-      func.call @parameter(%wstage, %wstage_b10, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+      func.call @parameter(%wstage, %wstage_b10, %c0_source, %draft_source, %policy) : (i32, i32, i32, i32, buffer)
       %wstage_b11 = scalar.constant 11 : i32
-      func.call @parameter(%wstage, %wstage_b11, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+      func.call @parameter(%wstage, %wstage_b11, %c0_source, %draft_source, %policy) : (i32, i32, i32, i32, buffer)
 
       view.store %wstage, %warm_view[%i] : i32, view<[%count]xi32>
       %same_shape = scalar.cmpi eq, %tokens, %spans : i64
