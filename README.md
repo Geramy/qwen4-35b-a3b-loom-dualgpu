@@ -257,6 +257,33 @@ since penalties were ignored).
   that grows by one turn and carries no session tag can miss its cached
   history: one turn with 41,463 tokens cached reused 2,048 of them and took
   7.9 s, where the same request fully cached took 1.7 s.
+- **Restarting the router or a replica cuts open streams.** On SIGTERM
+  `loom-router` aborts every relay without an error frame, then answers 502
+  until a replica is ready (about 51 s per replica). Restart one replica at a
+  time behind a running router.
+- **Some failures reach clients as a cut or a 502.** A stream that fails after
+  its headers is closed with no frame, and a non-streamed output failure
+  answers 500, which the router counts as a replica failure and retries
+  elsewhere before answering 502. Tool-call parse failures are the exception:
+  they now answer `server_error`.
+- **A tool call written inside the reasoning block is lost.** With thinking on,
+  a `<tool_call>` the model writes before `</think>` is returned as
+  `reasoning_content`, and the reply has no content and no tool calls.
+- **Request options the server ignores.** `tool_choice`, `stop`,
+  `response_format`, `parallel_tool_calls`, `n`, `logprobs` and `logit_bias`
+  are accepted and ignored; invalid values are not rejected. `stop` needs a
+  loom-serve change; the others belong in the program.
+- **Tool-call arguments do not stream.** A call is parsed when it closes and
+  sent as one delta, so a long call is silent until it ends.
+- **Ids repeat.** Response and tool-call ids come from a per-process counter, so
+  both replicas and every restart reissue the same ids.
+- **Model behaviour, not changed by the server.** Boolean and null tool
+  arguments can come back as the strings `True`, `False` and `None`; files
+  written through a tool can lose their final newline; asked to write an empty
+  file with thinking on, the model sometimes writes `null` or `EMPTY`.
+
+Every issue is tracked, with its cause, priority and upstream status, on the
+[Gs Loom HRX Board](https://github.com/orgs/AMD-Ecosystem/projects/1).
 
 ## Layout
 
