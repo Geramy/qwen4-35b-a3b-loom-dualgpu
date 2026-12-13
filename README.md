@@ -166,22 +166,28 @@ residency admission retries a deferred epoch); both branches now equal `main`.
 
 A release candidate is upstream `main` plus, in this order, #3613 (with
 `ring-error-responses` folded in), the three tool pull requests,
-`loom-serve-error-on-end`, and #3621 (which contains #3612), with
+`loom-serve-error-on-end`, `tool-xml-multiple-functions`,
+`parse-tools-error-retryable`, and #3621 (which contains #3612), with
 `loom-serve-dead-peer-timeout` added to both loom-serve and the router so they
 drop clients that vanish; that branch stays local to this deployment.
 
-`scripts/build_hrx.sh` builds exactly that set plus the two tool-call branches. `r9700-serve` (`92d9a69ed9`)
-is upstream `main` at `0b7ea5ff23` with every branch above merged, and carries
-the two error-response commits as cherry-picks rather than merges, because
-`loom-serve-error-on-end` sits on a newer upstream `main` whose compiler commits
-have not run on these GPUs. The branches the script merges on top are already
-contained in it.
+`scripts/build_hrx.sh` builds that set from `r9700-serve` (`92d9a69ed9`), which
+is upstream `main` at `0b7ea5ff23` with every branch above merged. It carries
+the two error-response commits as cherry-picks, and the two tool-call fixes
+through `tool-xml-multiple-functions-r9700` and
+`parse-tools-error-retryable-r9700`, the same changes based on `0b7ea5ff23`.
+The pull-request branches themselves sit on a newer upstream `main`, whose
+other commits have not run on these GPUs. The branches the script merges on top
+are already contained in it. Production runs this build (loom-serve
+`cef4d7f4`).
 
 On a ring, `/v1/completions` (raw text) answers 501: a ring copies only the
 chat request to the peer card, so the two cards could not agree on a raw
 completion. `/v1/chat/completions` is unaffected.
 
 Set `HRX_REPO` to build from another clone, or `BAZEL` to point at bazelisk.
+The build passes your `PATH` to Bazel's actions, so an `ld.lld` found only on
+your `PATH` is used.
 
 ## Running the service
 
