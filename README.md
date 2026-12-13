@@ -80,9 +80,10 @@ request is suspended to host memory (and on to disk the same way) and resumed
 once room returns. Both cards of a pair park, suspend and resume the same
 conversations at the same step.
 
-The RAM budget is per card: on the R9700 host each card's shard parks up to 20%
-of host memory and 7.5% of disk, so a replica uses at most 40% and 15%; the
-W7900 replica parks up to 35% of host memory.
+The RAM budget is per card: on the R9700 host each card's shard parks up to 8%
+of the container's memory and 7.5% of disk, so a replica parks at most 16% and
+15%, and each replica is held to 28 GiB (31 GiB hard) so both fit the 64 GiB
+container; the W7900 replica parks up to 35% of host memory.
 
 A request is cancelled when its client's connection is closed (a reset or a
 failed send) or times out (20 s of unanswered TCP keepalive). End of input is
@@ -149,6 +150,8 @@ Independent of the stack, each against `main`:
 | #3554 | `loom-serve-tool-name-from-call-id` | tool messages named after their call |
 | needs a pull request | `loom-serve-error-on-end` | answering a request that ends inside the service (model failure, cancel by the ring, failed resume) with a JSON error instead of closing the connection with nothing written |
 | to fold into #3613 | `ring-error-responses` | the ring half of the same fix: a request a peer shard ended answers its waiting client with the peer's code instead of closing; built on an older #3613 head and needs a merge onto the current one |
+| needs a pull request | `tool-xml-multiple-functions` | parsing several `<function=...>` blocks inside one `<tool_call>` as separate calls instead of failing the response |
+| needs a pull request | `parse-tools-error-retryable` | answering an output failure with type `server_error`, as HTTP 500 before a stream starts and as an error frame after it |
 | local only, not upstreamed | `loom-serve-dead-peer-timeout` | TCP keepalive and a 20 s user timeout on accepted connections (upstream fixes this in its own pull request) |
 | #3612 | `loom-router` | `loom-router` |
 | #3621 (base #3612) | `loom-router-cancel` | resetting the replica connection when a router client goes away |
@@ -167,7 +170,7 @@ A release candidate is upstream `main` plus, in this order, #3613 (with
 `loom-serve-dead-peer-timeout` added to both loom-serve and the router so they
 drop clients that vanish; that branch stays local to this deployment.
 
-`scripts/build_hrx.sh` builds exactly that set. `r9700-serve` (`3741331fb1`)
+`scripts/build_hrx.sh` builds exactly that set plus the two tool-call branches. `r9700-serve` (`92d9a69ed9`)
 is upstream `main` at `0b7ea5ff23` with every branch above merged, and carries
 the two error-response commits as cherry-picks rather than merges, because
 `loom-serve-error-on-end` sits on a newer upstream `main` whose compiler commits
