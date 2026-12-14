@@ -116,14 +116,16 @@ func.def public inline @llm_peer_fault(%flags: buffer, %shard: index, %code: i32
 // The step's plan as one word: the metadata header (span count, word 1) and,
 // per live span, (first packed token, length, start position, row) and its
 // sampling (temperature, seed, top_k, the penalty record after the live
-// packets), each tuple mixed whole so that permuting which row holds which
-// request changes it.
+// packets, the logit_bias pairs after the penalty records), each tuple mixed
+// whole so that permuting which row holds which request changes it.
 func.def public inline @llm_peer_plan_digest(%metadata: buffer) -> (i32, i32) {
   %origin = index.constant 0 : offset
   %records_at = index.constant 16 : offset
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
   %zero32 = scalar.constant 0 : i32
+  %bias_limit = scalar.constant 16 : i32
   %capacity = config.get @llm.spans : index
   %header = buffer.view %metadata[%origin] : buffer -> view<4xi32>
   %count_word = view.load %header[0] : view<4xi32> -> i32
@@ -136,6 +138,10 @@ func.def public inline @llm_peer_plan_digest(%metadata: buffer) -> (i32, i32) {
   %packets_length = index.scale %live, %packet_bytes : index, offset -> offset
   %sides_at = index.add %records_at, %packets_length : offset
   %sides = buffer.view %metadata[%sides_at] : buffer -> view<[%capacity]x8xi32>
+  %side_bytes = index.constant 32 : offset
+  %sides_length = index.scale %live, %side_bytes : index, offset -> offset
+  %biases_at = index.add %sides_at, %sides_length : offset
+  %biases = buffer.view %metadata[%biases_at] : buffer -> view<[%capacity]x32xi32>
   %folded = scf.for %i = [%c0 to %live step %c1](%digest = %zero32 : i32) -> (i32) {
     %span = index.assume %i [range(%i, 0, 2147483646), lt(%i, %capacity)] : index
     %length = view.load %records[%span, 0] : view<[%capacity]x9xi32> -> i32
@@ -151,10 +157,26 @@ func.def public inline @llm_peer_plan_digest(%metadata: buffer) -> (i32, i32) {
     %min_p = view.load %sides[%span, 3] : view<[%capacity]x8xi32> -> i32
     %request = view.load %sides[%span, 4] : view<[%capacity]x8xi32> -> i32
     %side_flags = view.load %sides[%span, 5] : view<[%capacity]x8xi32> -> i32
+    %bias_word = view.load %sides[%span, 6] : view<[%capacity]x8xi32> -> i32
+    %bias_count = scalar.minui %bias_word, %bias_limit : i32
+    %bias_bound = scalar.assume %bias_count [range(%bias_count, 0, 16)] : i32
+    %bias_entries = index.cast %bias_bound : i32 to index
+    %bias_fold = scf.for %e = [%c0 to %bias_entries step %c1](%bias_digest = %bias_word : i32) -> (i32) {
+      %pair_index = index.assume %e [range(%e, 0, 15)] : index
+      %token_word = index.mul %pair_index, %c2 : index
+      %token_at = index.assume %token_word [range(%token_word, 0, 30)] : index
+      %bias_at = index.add %token_at, %c1 : index
+      %token = view.load %biases[%span, %token_at] : view<[%capacity]x32xi32> -> i32
+      %bias = view.load %biases[%span, %bias_at] : view<[%capacity]x32xi32> -> i32
+      %ordinal = index.cast %pair_index : index to i32
+      %mixed = func.call @llm_peer_mix(%bias_digest, %token, %bias, %ordinal) : (i32, i32, i32, i32) -> (i32)
+      scf.yield %mixed : i32
+    }
     %penalties = func.call @llm_peer_mix(%presence, %frequency, %repetition, %min_p) : (i32, i32, i32, i32) -> (i32)
     %penalty_term = func.call @llm_peer_mix(%penalties, %request, %side_flags, %top_k) : (i32, i32, i32, i32) -> (i32)
+    %sampling_term = func.call @llm_peer_mix(%penalty_term, %bias_fold, %zero32, %zero32) : (i32, i32, i32, i32) -> (i32)
     %placement = func.call @llm_peer_mix(%first, %length, %start, %row) : (i32, i32, i32, i32) -> (i32)
-    %term = func.call @llm_peer_mix(%placement, %temperature, %seed, %penalty_term) : (i32, i32, i32, i32) -> (i32)
+    %term = func.call @llm_peer_mix(%placement, %temperature, %seed, %sampling_term) : (i32, i32, i32, i32) -> (i32)
     %next = scalar.addi %digest, %term : i32
     scf.yield %next : i32
   }
@@ -795,6 +817,9 @@ command.def public target(@device) @llm_moe_combine_reduce(%half: index, %rows: 
 // order. The peer merges the maxima, so greedy rows see all 1940 chunks, and
 // writes -inf over the other card's vocabulary except those 64, so
 // g_head_select's top-k (k <= 64) over the whole row is the global top-k.
+// A row's logit_bias is added by the card that owns the token, to its logit
+// and its chunk maximum, before either is published, so the exchange, the
+// greedy argmax and the top-k all see the biased logits.
 func.def public inline @llm_head_origin() -> (offset) {
   %c32 = index.constant 32 : index
   %row_bytes = index.constant 8192 : offset
@@ -834,6 +859,34 @@ func.def public inline @llm_head_row(%metadata: buffer, %row: index, %rows: inde
   func.return %live_selected, %sampled : i1, i1
 }
 
+// A row's logit_bias: side word 6 counts its pairs, which follow the side
+// records in a 128-byte block a row.
+func.def public inline @llm_head_bias(%metadata: buffer, %row: index) -> (i32, offset) {
+  %zero = index.constant 0 : offset
+  %c16 = index.constant 16 : offset
+  %limit = scalar.constant 16 : i32
+  %header = buffer.view %metadata[%zero] : buffer -> view<4xi32>
+  %count32 = view.load %header[0] : view<4xi32> -> i32
+  %count_bound = scalar.assume %count32 [range(%count32, 0, 8192)] : i32
+  %count = index.cast %count_bound : i32 to index
+  %packet_bytes = index.constant 36 : offset
+  %side_bytes = index.constant 32 : offset
+  %described_bytes = index.constant 68 : offset
+  %bias_bytes = index.constant 128 : offset
+  %packets_length = index.scale %count, %packet_bytes : index, offset -> offset
+  %sides_at = index.add %c16, %packets_length : offset
+  %side_rel = index.scale %row, %side_bytes : index, offset -> offset
+  %side_at = index.add %sides_at, %side_rel : offset
+  %side = buffer.view %metadata[%side_at] : buffer -> view<8xi32>
+  %word = view.load %side[6] : view<8xi32> -> i32
+  %entries = scalar.minui %word, %limit : i32
+  %described = index.scale %count, %described_bytes : index, offset -> offset
+  %biases_at = index.add %c16, %described : offset
+  %bias_rel = index.scale %row, %bias_bytes : index, offset -> offset
+  %bias_at = index.add %biases_at, %bias_rel : offset
+  func.return %entries, %bias_at : i32, offset
+}
+
 kernel.def export("llm_head_publish") @llm_head_publish(%rows: index) {
   %c1 = index.constant 1 : index
   %c256 = index.constant 256 : index
@@ -865,6 +918,62 @@ kernel.def export("llm_head_publish") @llm_head_publish(%rows: index) {
   %row_origin = index.scale %row, %lane_bytes : index, offset -> offset
   %base = func.call @llm_head_origin() : () -> (offset)
   %lane_origin = index.add %base, %row_origin : offset
+  %bias_entries, %biases_at = func.call @llm_head_bias(%metadata, %row) : (buffer, index) -> (i32, offset)
+  %has_bias = scalar.cmpi ne, %bias_entries, %zero32 : i32
+  %biased = scalar.andi %live, %has_bias : i1
+  scf.if %biased {
+    %c15 = index.constant 15 : index
+    %c128 = index.constant 128 : index
+    %pairs = buffer.view %metadata[%biases_at] : buffer -> view<16x2xi32>
+    %biased_logits = buffer.view %logits[%zero] : buffer -> view<[%rows]x248320xf32>
+    %biased_partials = buffer.view %partials[%zero] : buffer -> view<[%rows]x1940x2xi32>
+    %slice_first = index.mul %shard, %vocab_slice : index
+    %slice_end = index.add %slice_first, %vocab_slice : index
+    %slice_first32 = index.cast %slice_first : index to i32
+    %slice_end32 = index.cast %slice_end : index to i32
+    %entry_bound = scalar.assume %bias_entries [range(%bias_entries, 1, 16)] : i32
+    %entry_count = index.cast %entry_bound : i32 to index
+    %entry_lane = index.cmp ult, %lane, %entry_count : index
+    %pair_value = index.min %lane, %c15 : index
+    %pair_index = index.assume %pair_value [range(%pair_value, 0, 15)] : index
+    %token = view.load %pairs[%pair_index, 0] : view<16x2xi32> -> i32
+    %bias_bits = view.load %pairs[%pair_index, 1] : view<16x2xi32> -> i32
+    %bias = scalar.bitcast %bias_bits : i32 to f32
+    %from_slice = scalar.cmpi sge, %token, %slice_first32 : i32
+    %within_slice = scalar.cmpi slt, %token, %slice_end32 : i32
+    %in_slice = scalar.andi %from_slice, %within_slice : i1
+    %owned = scalar.andi %entry_lane, %in_slice : i1
+    %token_safe = scf.select %owned, %token, %slice_first32 : i32
+    %token_bound = scalar.assume %token_safe [range(%token_safe, 0, 248319)] : i32
+    %column = index.cast %token_bound : i32 to index
+    scf.if %owned {
+      %raw = view.load %biased_logits[%row, %column] : view<[%rows]x248320xf32> -> f32
+      %shifted = scalar.addf %raw, %bias : f32
+      view.store %shifted, %biased_logits[%row, %column] : f32, view<[%rows]x248320xf32>
+    }
+    kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+    // The biased token's chunk maximum, as g_head_mv_q8_tp forms it: the
+    // first index of the largest logit.
+    scf.if %owned {
+      %bias_chunk_value = index.div %column, %c128 : index
+      %bias_chunk = index.assume %bias_chunk_value [range(%bias_chunk_value, 0, 1939)] : index
+      %chunk_first = index.mul %bias_chunk, %c128 : index
+      %chunk_best, %chunk_id = scf.for %k = [%c0 to %c128 step %c1](%best_so_far = %neg_inf : f32, %best_id = %zero32 : i32) -> (f32, i32) {
+        %member_value = index.add %chunk_first, %k : index
+        %member = index.assume %member_value [range(%member_value, 0, 248319)] : index
+        %logit = view.load %biased_logits[%row, %member] : view<[%rows]x248320xf32> -> f32
+        %member32 = index.cast %member : index to i32
+        %larger = scalar.cmpf ogt, %logit, %best_so_far : f32
+        %next_best = scf.select %larger, %logit, %best_so_far : f32
+        %next_id = scf.select %larger, %member32, %best_id : i32
+        scf.yield %next_best, %next_id : f32, i32
+      }
+      %chunk_bits = scalar.bitcast %chunk_best : f32 to i32
+      view.store %chunk_bits, %biased_partials[%row, %bias_chunk, %c0] : i32, view<[%rows]x1940x2xi32>
+      view.store %chunk_id, %biased_partials[%row, %bias_chunk, %c1] : i32, view<[%rows]x1940x2xi32>
+    }
+    kernel.barrier<global> scope(workgroup) ordering(acq_rel)
+  }
   scf.if %live {
     %partial_view = buffer.view %partials[%zero] : buffer -> view<[%rows]x1940x2xi32>
     %first_chunk = index.mul %shard, %c970 : index

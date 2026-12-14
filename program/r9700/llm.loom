@@ -77864,19 +77864,34 @@ kernel.def export("g_spec_rows") @g_spec_rows() {
   }
   %bounded_total = index.min %total, %rows : index
   %total32 = index.cast %bounded_total : index to i32
-  // Each row's penalty record follows the live rows, as the span's follows the live spans.
+  // Each row's penalty record follows the live rows, as the span's follows the live spans, and so
+  // does its logit_bias block after the penalty records.
   %c8 = index.constant 8 : index
+  %c2 = index.constant 2 : index
   %c36_o = index.constant 36 : offset
+  %c32_o = index.constant 32 : offset
+  %c16_i32 = scalar.constant 16 : i32
   %span_packets = index.scale %count, %c36_o : index, offset -> offset
   %sides_at = index.add %c16, %span_packets : offset
   %row_packets = index.scale %bounded_total, %c36_o : index, offset -> offset
   %row_sides_at = index.add %c16, %row_packets : offset
   %sides = buffer.view %metadata[%sides_at] : buffer -> view<[%spans]x8xi32>
   %row_sides = buffer.view %rows_meta[%row_sides_at] : buffer -> view<[%rows]x8xi32>
+  %span_sides = index.scale %count, %c32_o : index, offset -> offset
+  %biases_at = index.add %sides_at, %span_sides : offset
+  %row_side_bytes = index.scale %bounded_total, %c32_o : index, offset -> offset
+  %row_biases_at = index.add %row_sides_at, %row_side_bytes : offset
+  %biases = buffer.view %metadata[%biases_at] : buffer -> view<[%spans]x32xi32>
+  %row_biases = buffer.view %rows_meta[%row_biases_at] : buffer -> view<[%rows]x32xi32>
   %side_total = scf.for %s = [%c0 to %count step %c1](%r = %c0 : index) -> (index) {
     %sb = index.assume %s [range(%s, 0, 2147483646), lt(%s, %spans)] : index
     %length32 = view.load %records[%sb, 0] : view<[%spans]x9xi32> -> i32
     %flags = view.load %records[%sb, 6] : view<[%spans]x9xi32> -> i32
+    %bias_word = view.load %sides[%sb, 6] : view<[%spans]x8xi32> -> i32
+    %bias_count = scalar.minui %bias_word, %c16_i32 : i32
+    %bias_bound = scalar.assume %bias_count [range(%bias_count, 0, 16)] : i32
+    %bias_entries = index.cast %bias_bound : i32 to index
+    %bias_words = index.mul %bias_entries, %c2 : index
     %sel_bits = scalar.andi %flags, %c1_i32 : i32
     %selected = scalar.cmpi ne, %sel_bits, %c0_i32 : i32
     %spec_bits = scalar.andi %flags, %c4_i32 : i32
@@ -77894,6 +77909,11 @@ kernel.def export("g_spec_rows") @g_spec_rows() {
           %wb = index.assume %w [range(%w, 0, 7)] : index
           %v = view.load %sides[%sb, %wb] : view<[%spans]x8xi32> -> i32
           view.store %v, %row_sides[%rb, %wb] : i32, view<[%rows]x8xi32>
+        }
+        scf.for %bw = [%c0 to %bias_words step %c1] {
+          %bwb = index.assume %bw [range(%bw, 0, 31)] : index
+          %bv = view.load %biases[%sb, %bwb] : view<[%spans]x32xi32> -> i32
+          view.store %bv, %row_biases[%rb, %bwb] : i32, view<[%rows]x32xi32>
         }
       }
       %rn = index.add %rr, %c1 : index
@@ -132470,8 +132490,8 @@ command.def public target(@device) @llm_verify() launch(%weights: buffer, %x: bu
   %rows = index.min %span_rows, %t : index
   %c36_o = index.constant 36 : offset
   %c16_o = index.constant 16 : offset
-  %c68_o = index.constant 68 : offset
-  %rows_records = index.scale %rows, %c68_o : index, offset -> offset
+  %c196_o = index.constant 196 : offset
+  %rows_records = index.scale %rows, %c196_o : index, offset -> offset
   %rows_meta_size = index.add %rows_records, %c16_o : offset
   %rows_meta = buffer.alloca<global> align(256) %rows_meta_size : buffer
   %c4_o = index.constant 4 : offset
