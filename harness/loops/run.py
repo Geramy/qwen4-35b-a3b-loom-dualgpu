@@ -32,6 +32,8 @@ def chat_url(url):
 
 
 def number(text):
+    if text == "unset":
+        return None
     value = float(text)
     return int(value) if value.is_integer() else value
 
@@ -53,8 +55,10 @@ def settings_matrix(args):
 
 
 def request_body(args, case, setting):
-    body = {"model": args.model, "max_tokens": min(case["max_tokens"], args.max_tokens or case["max_tokens"]),
-            "temperature": setting["temperature"], "presence_penalty": setting["presence_penalty"]}
+    body = {"model": args.model, "max_tokens": min(case["max_tokens"], args.max_tokens or case["max_tokens"])}
+    for key in ("temperature", "presence_penalty"):
+        if setting[key] is not None:
+            body[key] = setting[key]
     if setting["seed"] == "fixed":
         body["seed"] = args.seed_value
     thinking = setting["effort"] not in ("none", "off")

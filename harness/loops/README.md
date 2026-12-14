@@ -33,7 +33,7 @@ python3 -I run.py --url http://HOST:8000 --model MODEL --out runs.jsonl \
 
 The matrix is `--efforts` (default `none,high`; any of
 `none,low,medium,high,xhigh`) x `--temperatures 0,0.6,1.0` x
-`--seeds fixed,unset` x `--presence 0,1.5`. Narrow it with `--settings REGEX`
+`--seeds fixed,unset` x `--presence 0,1.5`; `unset` for a temperature or presence omits the field. Narrow it with `--settings REGEX`
 over names such as `eff=high,temp=0.6,seed=fixed,pres=0`, and the cases with
 `--category`, `--cases REGEX` and `--split tune|heldout`. `--limit N` takes a
 deterministic sample interleaved across categories; `--list` prints the plan.
